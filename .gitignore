@@ -45,7 +45,6 @@
 /data/output/
 /data/backend-artifacts/
 /data/inference-verification/
-/files/
 /phase-result/
 /notebooks/.ipynb_checkpoints/
 /notebooks/output/

@@ -1,5 +1,7 @@
 # Change Log
 
+- 2026-10-25 | Repository Configuration | files 디렉터리 제외 규칙을 제거하고 현재 산출물 전체를 버전 관리 대상으로 전환했다.
+
 - 2026-10-23 | Model Documentation Reconciliation | 모델 아키텍처·주간 설계·모델 이력·Rank IC 가이드에 실제 운영 LightGBM identity와 연구 Ridge/challenger 분리·신규20D 전용 주간 정책·성능 기준 유예 및 남은 manifest fence/자동 승격 검증 한계를 반영했다.
 - 2026-10-23 | LLM and Fusion Documentation | LLM·Fusion 상세 설계와 하네스·Backend 가이드에 운영 한국어 v2·관리 ID·180초/공유3회·선택적 검색 v6의 연구 범위·서버 설명 결합·22일 복구 계보와 ACK/외부 보고서 경계를 정합화했다.
 - 2026-10-23 | Project Architecture Documentation | 메인 README·전체/데이터/수집/정량/오케스트레이터 아키텍처·구현 지시서·저장 가이드·KQL 문서에 공유 cutoff/cache fence·배포 상태·코드 기본값/운영 활성화·논리 병렬/별도 Job 제안을 구분해 반영했다.
