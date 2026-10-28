@@ -19,12 +19,21 @@ class CandidateStageRequest(BaseModel):
     stage: Stage
     target_session: date
     execution_context_id: UUID
+    analysis_date: date | None = None
     model_purpose: Literal["SHORT_5D", "MEDIUM_20D"] | None = None
     quant_selection_run_id: UUID | None = None
     llm_preselection_run_id: UUID | None = None
 
     @model_validator(mode="after")
     def stage_contract(self) -> Self:
+        if self.analysis_date is not None:
+            from sp500_candidate_engine.backfill import monday_analysis_window
+
+            if self.stage == "QUANTITATIVE":
+                raise ValueError("Monday independent recovery supports LLM and Fusion only")
+            price_session, _ = monday_analysis_window(self.analysis_date)
+            if price_session != self.target_session:
+                raise ValueError("Monday recovery target must be the previous XNYS session")
         if self.stage == "FUSION":
             if self.model_purpose not in {None, "MEDIUM_20D"}:
                 raise ValueError("Fusion supports MEDIUM_20D only")

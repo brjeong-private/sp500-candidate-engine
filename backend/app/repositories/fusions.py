@@ -40,6 +40,25 @@ _V1_FIELDS = frozenset({
     "quality_status", "risk_status", "reason_codes", "source_evidence_refs",
 })
 
+_ANALYSIS_DATE = """
+    COALESCE((
+        SELECT DISTINCT dates.analysis_date - 1 FROM (
+            SELECT (stage.request_payload ->> 'analysis_date')::date AS analysis_date
+            FROM ops.candidate_stage_run stage
+            WHERE stage.stage = 'FUSION' AND stage.status = 'SUCCEEDED'
+              AND stage.execution_context_id = r.execution_context_id
+              AND stage.result ->> 'fusion_run_id' = r.fusion_run_id::text
+              AND stage.request_payload ->> 'analysis_date' IS NOT NULL
+            UNION
+            SELECT (process.metadata ->> 'analysis_date')::date
+            FROM ops.process_run process
+            WHERE process.metadata #>> '{execution_result,fusion_run,fusion_run_id}'
+                  = r.fusion_run_id::text
+              AND process.metadata ->> 'analysis_date' IS NOT NULL
+        ) dates
+    ), r.price_session_date)
+"""
+
 
 def _v1_run(row: dict) -> FusionRun:
     return FusionRun.model_validate({
@@ -50,9 +69,10 @@ def _v1_run(row: dict) -> FusionRun:
         ],
     })
 
-_COLUMNS = """
+_COLUMNS = f"""
     r.fusion_run_id, r.execution_context_id, r.quant_selection_run_id, r.llm_preselection_run_id,
-    r.price_session_date, r.cutoff_at, r.generated_at, r.model_purpose, r.selection_type,
+    r.price_session_date, {_ANALYSIS_DATE} AS analysis_date,
+    r.cutoff_at, r.generated_at, r.model_purpose, r.selection_type,
     r.policy_version, r.config_hash, r.rrf_k, r.requested_count, r.selected_count,
     r.union_count, r.status, r.failure_code, r.sector_cap_relaxed, r.provenance,
     r.payload_hash, r.created_at,
@@ -86,6 +106,7 @@ class FusionReadRepository(ReadRepository):
         end_date: date | None = None, quant_selection_run_id: UUID | None = None,
         policy_version: str | None = None, config_hash: str | None = None,
         cursor: str | None = None, limit: int = 100,
+        date_basis: str = "PRICE_SESSION",
     ) -> Page[FusionRun]:
         page_limit(limit)
         start, end = date_filters(exact_date, start_date, end_date)
@@ -93,6 +114,11 @@ class FusionReadRepository(ReadRepository):
             "start": start, "end": end, "quant": quant_selection_run_id,
             "policy": policy_version, "config": config_hash,
         }
+        if date_basis not in {"PRICE_SESSION", "ANALYSIS"}:
+            raise HTTPException(422, "Invalid Fusion date basis")
+        day_column = "r.price_session_date" if date_basis == "PRICE_SESSION" else _ANALYSIS_DATE
+        if date_basis == "ANALYSIS":
+            filters["date_basis"] = date_basis
         position = decode_cursor(cursor, "fusion-selections", filters, 3)
         anchor = None
         boundary = ""
@@ -106,12 +132,12 @@ class FusionReadRepository(ReadRepository):
                     raise ValueError
             except ValueError:
                 raise HTTPException(422, "Invalid Fusion cursor") from None
-            boundary = "WHERE (r.price_session_date, r.fusion_run_id) < (%s, %s)"
+            boundary = "WHERE (r._sort_date, r.fusion_run_id) < (%s, %s)"
             boundary_parameters = [session, run_id]
         conditions = ["r.status = 'SUCCEEDED'", "r.created_at <= boundary.anchor"]
         parameters: list[object] = [anchor]
         if start is not None:
-            conditions.append("r.price_session_date BETWEEN %s AND %s")
+            conditions.append(f"({day_column}) BETWEEN %s AND %s")
             parameters.extend([start, end])
         if quant_selection_run_id is not None:
             conditions.append("r.quant_selection_run_id = %s")
@@ -125,8 +151,8 @@ class FusionReadRepository(ReadRepository):
             WITH boundary AS (
                 SELECT COALESCE(%s::timestamptz, CURRENT_TIMESTAMP) AS anchor
             ), ranked AS (
-                SELECT r.*, boundary.anchor AS _anchor,
-                    ROW_NUMBER() OVER (PARTITION BY r.price_session_date
+                SELECT r.*, boundary.anchor AS _anchor, {day_column} AS _sort_date,
+                    ROW_NUMBER() OVER (PARTITION BY {day_column}
                         ORDER BY r.generated_at DESC, r.created_at DESC, r.fusion_run_id DESC) AS n
                 FROM selection.fusion_run r CROSS JOIN boundary
                 WHERE {" AND ".join(conditions)}
@@ -134,14 +160,16 @@ class FusionReadRepository(ReadRepository):
                 SELECT * FROM ranked WHERE n = 1
             )
             SELECT {_COLUMNS}, r._anchor FROM selected r {boundary}
-            ORDER BY r.price_session_date DESC, r.fusion_run_id DESC LIMIT %s
+            ORDER BY r._sort_date DESC, r.fusion_run_id DESC LIMIT %s
         """, parameters)
         next_cursor = None
         if len(rows) > limit:
             last = rows[limit - 1]
             next_cursor = encode_cursor(
                 "fusion-selections", filters,
-                [str(last["_anchor"]), str(last["price_session_date"]), str(last["fusion_run_id"])],
+                [str(last["_anchor"]),
+                 str(last["analysis_date"] if date_basis == "ANALYSIS"
+                     else last["price_session_date"]), str(last["fusion_run_id"])],
             )
         items = []
         for row in rows[:limit]:

@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import azure.durable_functions as df
 import azure.functions as func
+from azure.durable_functions.models.DurableOrchestrationStatus import DurableOrchestrationStatus
 from clients import (
     activation_smoke as activation_smoke_client,
 )
@@ -18,6 +19,7 @@ from clients import (
 from clients import (
     check_exchange_session as check_exchange_session_client,
 )
+from clients import check_monday_session as check_monday_session_client
 from clients import (
     fetch_and_verify_candidates as fetch_and_verify_candidates_client,
 )
@@ -47,9 +49,11 @@ from clients import weekly_training_job_status as weekly_training_job_status_cli
 from clients import weekly_training_status as weekly_training_status_client
 from guardian import run_guardian
 from scheduler import (
+    monday_orchestration_instance_id,
     orchestration_instance_id,
     parent_orchestration_instance_id,
     scheduled_analysis_date,
+    scheduled_monday_analysis_date,
     scheduled_weekly_iso_week,
     validate_model_purpose,
     validate_target_date,
@@ -184,7 +188,8 @@ def _is_active_instance(status: object) -> bool:
 
 
 def _should_start_weekly_instance(status: object) -> bool:
-    if status is None:
+    # The SDK represents a missing instance as a falsy status object.
+    if status is None or (isinstance(status, DurableOrchestrationStatus) and not status):
         return True
     if isinstance(status, dict):
         runtime_status = status.get("runtime_status", status.get("runtimeStatus"))
@@ -264,7 +269,11 @@ async def _hourly_timer(client: df.DurableOrchestrationClient) -> None:
                 weekly_instance_id,
                 _weekly_parent_input(iso_week),
             )
-    analysis_date = scheduled_analysis_date(now)
+    monday_date = (
+        scheduled_monday_analysis_date(now)
+        if boolean_flag("MONDAY_REANALYSIS_ENABLED", False) else None
+    )
+    analysis_date = monday_date or scheduled_analysis_date(now)
     if analysis_date is None:
         return
     if _is_active_instance(
@@ -272,10 +281,20 @@ async def _hourly_timer(client: df.DurableOrchestrationClient) -> None:
     ):
         return
     model_purpose = "MEDIUM_20D"
-    instance_id = orchestration_instance_id(analysis_date, model_purpose)
-    if _is_active_instance(await client.get_status(instance_id)):
+    instance_id = (
+        monday_orchestration_instance_id(analysis_date) if monday_date is not None
+        else orchestration_instance_id(analysis_date, model_purpose)
+    )
+    status = await client.get_status(instance_id)
+    if monday_date is not None and not (
+        status is None or (isinstance(status, DurableOrchestrationStatus) and not status)
+    ):
+        return
+    if _is_active_instance(status):
         return
     daily_input = _orchestration_input(analysis_date, model_purpose)
+    if monday_date is not None:
+        daily_input["monday_refresh"] = True
     if daily_input.get("fusion_enabled") is not True:
         raise ConfigurationError("Scheduled daily pipeline requires FUSION_ENABLED=true")
     await client.start_new(
@@ -325,6 +344,12 @@ def weekly_model_orchestrator(context: df.DurableOrchestrationContext):
 @app.activity_trigger(input_name="analysis_date")
 def check_exchange_session(analysis_date: str):
     return check_exchange_session_client(analysis_date)
+
+
+@app.function_name(name="check_monday_session")
+@app.activity_trigger(input_name="analysis_date")
+def check_monday_session(analysis_date: str):
+    return check_monday_session_client(analysis_date)
 
 
 @app.function_name(name="readiness_preflight")

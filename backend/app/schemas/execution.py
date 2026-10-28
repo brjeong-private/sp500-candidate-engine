@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date as Date
+from datetime import datetime
 from typing import Literal, Self
 from uuid import UUID
 
@@ -17,6 +18,7 @@ class PipelineRunRequest(BaseModel):
     with_candidates: StrictBool | None = None
     auto_retry: StrictBool | None = None
     model_purpose: Literal["SHORT_5D", "MEDIUM_20D"] | None = None
+    analysis_date: Date | None = None
 
     @model_validator(mode="after")
     def validate_mode(self) -> Self:
@@ -27,7 +29,17 @@ class PipelineRunRequest(BaseModel):
                 raise ValueError("DAILY requires with_candidates=true and forbids auto_retry")
             if self.model_purpose is None:
                 self.model_purpose = "SHORT_5D"
+            if self.analysis_date is not None:
+                from sp500_candidate_engine.backfill import monday_analysis_window
+
+                price_session, _ = monday_analysis_window(self.analysis_date)
+                if self.model_purpose != "MEDIUM_20D" or self.date != price_session:
+                    raise ValueError(
+                        "Monday reanalysis requires MEDIUM_20D and the preceding XNYS session"
+                    )
         else:
+            if self.analysis_date is not None:
+                raise ValueError("analysis_date is allowed only for DAILY")
             if self.model_purpose is not None:
                 raise ValueError("model_purpose is allowed only for DAILY")
             if self.date is not None or self.start_date is None or self.end_date is None:
@@ -54,3 +66,5 @@ class PipelineSessionEligibility(BaseModel):
     exchange_mic: Literal["XNYS"] = "XNYS"
     is_session: bool
     data_complete: bool
+    price_session_date: Date | None = None
+    cutoff_at: datetime | None = None

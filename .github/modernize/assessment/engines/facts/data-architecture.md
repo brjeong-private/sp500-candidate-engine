@@ -13,6 +13,14 @@
 
 ## 현재 운영·근거 저장 경계 — 2026-10-23
 
+**2026-10-28 시점 전환:** 새 일일 cutoff는 대상 세션 D+1 달력일 NY04:30,
+월요일 재분석은 월요일04:30이다. 이전 실행일의05:30·기존 데이터·context·
+manifest·source timestamp·재시도·hash를 수정하지 않으며 DB migration은 필요 없다.
+가격 기준일은 유지하고 월요일 Fusion 표시일만 직전 일요일로 구분한다.
+`data_complete`는 시간 gate이며 공급자 준비나 DAILY SEC filings/facts 갱신 보장이 아니다.
+일반 DAILY 뉴스는 기존 NY00:00 요청 상한을 유지한다. 자세한 실제 취득 범위는
+[수집 설계](./ingestion-pipeline.md)를 따른다. 아래 날짜별 기록은 당시 증적이다.
+
 - 운영 PostgreSQL은 migration 025까지 적용됐으며 독립 Quant·LLM·Fusion stage와
   event v2·RRF k=10·전량 handoff가 활성화돼 있다. 아래 날짜별 적재량은 당시 기록이다.
 - 정량 선정 이유는 `selection.candidate_reason`, LLM rationale·uncertainty·항목별 인용은
@@ -51,7 +59,7 @@
 발견일 필터가 원문 공개일/과거 version을 입증하지는 않으므로 원문 gate는 유지한다.
 
 LLM의 공개/원문 버전일 판정에만 `America/New_York` 날짜 규칙을 적용한다.
-전일 이전은 시각 없이 날짜만 허용하고, 당일은 05:30 이전의 timezone-aware 시각을 요구한다.
+전일 이전은 시각 없이 날짜만 허용하고, 당일은 고정 cutoff(새 정규04:30, 이전05:30) 이전의 timezone-aware 시각을 요구한다.
 더 이른 명시 cutoff는 유지한다. raw 선언값과 NY local date·DAY/TIMESTAMP precision·
 보수적 day-end bound를 분리하고 이를 실제 생성 시각으로 표현하지 않는다.
 수집·Quant temporal fence와 기존 DB timestamp는 변경하지 않는다.
@@ -250,7 +258,7 @@ SEC, S&P DJI, MSCI GICS, NYSE/Nasdaq 공식 달력, Massive, Alpha Vantage는 �
 
 ### 일일 적재 순서
 
-매일 05:30 America/New_York에 실행한다. 직전 완료 거래 세션을 처리하고 비거래일에는 event/reference refresh만 수행한다. 상세 quota·병렬화는 [일 1회 후보 선정 수집 파이프라인](./ingestion-pipeline.md)을 따른다.
+매일04:30 America/New_York에 실행한다(2026-10-28 전05:30 보존). 직전 달력일을 처리하고 XNYS 비거래일은 skip한다. 승인된 월요일 재분석은 직전 실제 거래일 가격·새 월요일 cutoff·일요일 표시일을 사용하며 reference refresh를 암묵 실행하지 않는다. 상세 quota·병렬화는 [일 1회 후보 선정 수집 파이프라인](./ingestion-pipeline.md)을 따른다.
 
 | 순서 | 적재 단위 | 정상 일일 규모 | 완료 조건 |
 |---|---|---:|---|
@@ -881,7 +889,7 @@ erDiagram
 
 ### 미래 누수 방지 불변식
 
-1. 거래 세션 D의 cutoff는 D 다음 날 05:30 America/New_York다.
+1. 거래 세션 D의 cutoff는 D 다음 달력일의 시행일별 시각이다(2026-10-28 전05:30, 이후04:30 America/New_York). 기존 고정 context는 원래 cutoff를 유지한다.
 2. 뉴스는 `published_at <= cutoff`만 derived snapshot에 포함한다.
 3. 배당은 `declaration_date <= cutoff`만 포함한다.
 4. 분할은 보수적으로 `execution_date <= cutoff date`부터 포함한다.

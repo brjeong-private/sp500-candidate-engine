@@ -458,7 +458,12 @@ def _run_phase45_workflow(
     persist_selection: bool,
     reconstruction: HistoricalTrainingFence | None = None,
     certified_scope: dict[str, object] | None = None,
+    challenger_model: str | None = None,
 ) -> Phase45Summary | TrainingWorkflowSummary:
+    if challenger_model not in (None, "lightgbm", "ridge"):
+        raise ValueError("Unsupported pinned challenger model")
+    if challenger_model == "ridge" and model_config.payload.get("model_purpose") != "MEDIUM_20D":
+        raise ValueError("Pinned Ridge serving requires MEDIUM_20D")
     if persist_selection != (selection_config is not None):
         raise ValueError(
             "selection_config is required exactly when production selection is persisted"
@@ -498,6 +503,8 @@ def _run_phase45_workflow(
         "model_config_hash": model_config.config_hash,
         "label_config_hash": label_config.config_hash,
     }
+    if challenger_model is not None:
+        experiment_identity["challenger_model"] = challenger_model
     if selection_config is not None:
         experiment_identity["selection_config_hash"] = selection_config.config_hash
     experiment_key = _canonical_hash(experiment_identity)
@@ -689,27 +696,7 @@ def _run_phase45_workflow(
         model_metrics["fold_rank_ic_median"] = float(pd.Series(fold_rank_ic).median())
         metrics[str(model_name)] = model_metrics
 
-    candidate_models = [
-        model_name
-        for model_name in ("lightgbm", "ridge")
-        if model_name in metrics
-        and float(metrics[model_name]["coverage"]) >= 0.8
-        and int(metrics[model_name]["test_blocks"]) >= 3
-    ]
-    if not candidate_models:
-        raise RuntimeError(
-            "No candidate model passed temporal, test-block, and coverage eligibility"
-        )
-    selected_shadow_model = max(
-        candidate_models,
-        key=lambda model_name: (
-            float(metrics[model_name]["rank_ic_mean"]),
-            float(metrics[model_name]["fold_rank_ic_median"]),
-            float(metrics[model_name]["net_top_10_return"]),
-            float(metrics[model_name]["max_drawdown_top_10"]),
-            model_name,
-        ),
-    )
+    selected_shadow_model = _select_shadow_model(metrics, challenger_model=challenger_model)
     scorecard_quality_gate_passed = (
         float(metrics[selected_shadow_model]["rank_ic_mean"]) > 0
     )
@@ -750,9 +737,21 @@ def _run_phase45_workflow(
     ridge_fit_completed_at = datetime.now(UTC)
     ridge_path = experiment_dir / "ridge.joblib"
     ridge_final.save(ridge_path)
-    if reconstruction is not None:
+    ridge_parity = None
+    if reconstruction is not None or challenger_model == "ridge":
         ridge_final.save_numeric(
             experiment_dir / "ridge.json", training_artifact_sha256=_hash_file(ridge_path),
+        )
+    if challenger_model == "ridge":
+        from sp500_candidate_engine.analytics.ridge_artifact import (
+            NumericRidge,
+            verify_ridge_parity,
+        )
+
+        ridge_parity = verify_ridge_parity(
+            ridge_final.pipeline,
+            NumericRidge.load(experiment_dir / "ridge.json"),
+            data.features.loc[ridge_fit_index],
         )
     lightgbm_fit_started_at = datetime.now(UTC)
     lightgbm_final = train_qlib_lightgbm(
@@ -961,6 +960,8 @@ def _run_phase45_workflow(
             {
                 "experiment_key": experiment_key,
                 "selected_shadow_model": selected_shadow_model,
+                "challenger_model": challenger_model,
+                "numeric_ridge_parity": ridge_parity,
                 "promotion_gate_passed": False,
                 "scorecard_quality_gate_passed": scorecard_quality_gate_passed,
                 "model_purpose": model_purpose,
@@ -1061,6 +1062,35 @@ def run_phase45_workflow(
     return summary
 
 
+def _select_shadow_model(
+    metrics: dict[str, dict[str, object]], *, challenger_model: str | None = None,
+) -> str:
+    if challenger_model not in (None, "lightgbm", "ridge"):
+        raise ValueError("Unsupported pinned challenger model")
+    candidate_models = [
+        model_name
+        for model_name in ("lightgbm", "ridge")
+        if (challenger_model is None or model_name == challenger_model)
+        and model_name in metrics
+        and float(metrics[model_name]["coverage"]) >= 0.8
+        and int(metrics[model_name]["test_blocks"]) >= 3
+    ]
+    if not candidate_models:
+        raise RuntimeError(
+            "No candidate model passed temporal, test-block, and coverage eligibility"
+        )
+    return max(
+        candidate_models,
+        key=lambda model_name: (
+            float(metrics[model_name]["rank_ic_mean"]),
+            float(metrics[model_name]["fold_rank_ic_median"]),
+            float(metrics[model_name]["net_top_10_return"]),
+            float(metrics[model_name]["max_drawdown_top_10"]),
+            model_name,
+        ),
+    )
+
+
 def run_training_only_workflow(
     *,
     settings: Settings,
@@ -1070,6 +1100,7 @@ def run_training_only_workflow(
     output_root: Path,
     reconstruction: HistoricalTrainingFence | None = None,
     certified_scope: dict[str, object] | None = None,
+    challenger_model: str | None = None,
 ) -> TrainingWorkflowSummary:
     summary = _run_phase45_workflow(
         settings=settings,
@@ -1081,6 +1112,7 @@ def run_training_only_workflow(
         persist_selection=False,
         reconstruction=reconstruction,
         certified_scope=certified_scope,
+        challenger_model=challenger_model,
     )
     if not isinstance(summary, TrainingWorkflowSummary):
         raise RuntimeError("Training-only workflow attempted production selection")

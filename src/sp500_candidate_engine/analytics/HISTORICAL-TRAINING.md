@@ -1,5 +1,13 @@
 # Historical MEDIUM_20D challengers (non-promoting)
 
+**Daily cutoff transition (2026-10-28):** newly computed daily cutoffs use 04:30
+America/New_York from that NY execution date, and 05:30 before it. D+1 means the next
+calendar day, not the next session. Existing research/DAILY contexts, explicit reviewed
+cutoffs, manifests, models and retries stay pinned; the October examples below retain
+their original 05:30. This changes neither weekly training schedules/knowledge cutoffs,
+20D labels nor existing model assignments. Provider readiness and actual DAILY news/SEC
+acquisition limits are documented in the [ingestion design](../../../.github/modernize/assessment/engines/facts/ingestion-pipeline.md).
+
 This is a **model-training** reconstruction seam, not an operational replay, a weekly
 promotion retry, or a portfolio runner. The separately approved research-only DAILY
 eligibility/inference extension is described below. Implemented and unit tested; the

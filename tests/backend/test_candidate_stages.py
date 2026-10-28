@@ -151,6 +151,56 @@ def test_defaults_preserve_model_purpose_and_source_boundaries():
     assert request("FUSION").model_purpose == "MEDIUM_20D"
 
 
+@pytest.mark.parametrize("stage", ["LLM_PRESELECTION", "FUSION"])
+def test_monday_recovery_has_explicit_price_and_analysis_dates(stage):
+    payload = request(stage, target_session=date(2026, 10, 23), analysis_date=date(2026, 10, 26))
+    assert payload.analysis_date == date(2026, 10, 26)
+    with pytest.raises(ValidationError, match="previous XNYS"):
+        request(stage, analysis_date=date(2026, 10, 26))
+    with pytest.raises(ValidationError, match="Monday"):
+        request(stage, target_session=date(2026, 10, 23), analysis_date=date(2026, 10, 27))
+    with pytest.raises(ValidationError, match="LLM and Fusion only"):
+        request("QUANTITATIVE", target_session=date(2026, 10, 23), analysis_date=date(2026, 10, 26))
+
+
+def test_new_optional_analysis_date_preserves_existing_request_hashes(service):
+    from sp500_candidate_engine.database import _canonical_hash
+
+    payload = request("LLM_PRESELECTION")
+    legacy = payload.model_dump(mode="json")
+    legacy.pop("analysis_date")
+    accepted = service.accept(payload, "legacy-stage-identity")
+    row = service.database.rows[accepted.stage_run_id]
+    assert row["request_payload"] == legacy
+    assert row["request_hash"] == _canonical_hash({"request": legacy, "retry_of_run_id": None})
+
+
+def test_monday_stage_context_requires_exact_monday_cutoff(monkeypatch):
+    from sp500_candidate_engine.backfill import backfill_cutoff, monday_analysis_window
+
+    target, cutoff = monday_analysis_window(date(2020, 1, 6))
+    source = MagicMock()
+    source.read_context.return_value = {
+        "input_manifest_id": UUID(int=10), "context_hash": "context",
+        "cutoff_at": cutoff, "knowledge_mode": "HISTORICAL_RECONSTRUCTION",
+    }
+    source.read_universe_members.return_value = [{"universe_version_id": UUID(int=11)}]
+    monkeypatch.setattr(
+        "backend.app.services.candidate_stages.SourceRepository", lambda _: source,
+    )
+    database = MagicMock()
+    connection = database.connect.return_value.__enter__.return_value
+    connection.execute.return_value.fetchone.return_value = {"manifest_hash": "manifest"}
+    standalone = CandidateStageService(database, MagicMock())
+    payload = request(
+        "LLM_PRESELECTION", target_session=target, analysis_date=date(2020, 1, 6),
+    )
+    assert standalone._context(payload)["cutoff_at"] == cutoff.isoformat()
+    source.read_context.return_value["cutoff_at"] = backfill_cutoff(target)
+    with pytest.raises(ValueError, match="Context cutoff"):
+        standalone._context(payload)
+
+
 def test_key_replay_and_stored_result_are_separate_ids(service):
     accepted = service.accept(request(), "stage-test")
     assert accepted.status == "PENDING"

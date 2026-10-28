@@ -11,7 +11,8 @@ from sp500_candidate_engine.analytics.historical_export import (
 from sp500_candidate_engine.analytics.source_repository import SourceRepository
 
 
-def test_preselection_manifest_preparation_retains_non_price_evidence():
+@pytest.mark.parametrize("strict_cutoff", [False, True])
+def test_preselection_manifest_preparation_retains_non_price_evidence(strict_cutoff):
     target = date(2026, 10, 14)
     cutoff = datetime(2026, 10, 15, 9, 30, tzinfo=UTC)
     universe_id = uuid.uuid4()
@@ -39,6 +40,8 @@ def test_preselection_manifest_preparation_retains_non_price_evidence():
         if "WITH ranked_contexts" in sql:
             assert "(%s::boolean OR ss.dataset_code = ANY(%s::text[]))" in sql
             assert params[7] is True
+            assert params[4] is strict_cutoff
+            assert params[9] is strict_cutoff
             result.fetchall.return_value = snapshots
         elif "WITH eligible_versions" in sql:
             assert "uv.effective_at <= ec.cutoff_at" in sql
@@ -57,7 +60,8 @@ def test_preselection_manifest_preparation_retains_non_price_evidence():
     database.connect.return_value.__enter__.return_value = connection
     service = HistoricalQlibExportService(database)
     result = service.prepare_preselection_context(
-        start_date=target, end_date=target, decision_cutoff=cutoff
+        start_date=target, end_date=target, decision_cutoff=cutoff,
+        require_snapshot_available_by_cutoff=strict_cutoff,
     )
 
     assert result.universe_version_id == universe_id

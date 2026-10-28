@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 
+from sp500_candidate_engine.backfill import backfill_cutoff
 from sp500_candidate_engine.http import IntervalRateLimiter, RetryingHttpClient
 from sp500_candidate_engine.models import (
     NEW_YORK,
@@ -71,7 +72,14 @@ class MassiveCollector:
         self,
         run_spec: RunSpec,
         members: tuple[UniverseMember, ...],
+        *,
+        news_end_at: datetime | None = None,
     ) -> MassiveCollection:
+        if news_end_at is not None and (
+            news_end_at.utcoffset() is None
+            or not run_spec.request_start < news_end_at <= run_spec.cutoff_at
+        ):
+            raise ValueError("News collection end must be timezone-aware and within cutoff")
         symbols = {
             provider_symbol: member.symbol
             for member in members
@@ -99,7 +107,9 @@ class MassiveCollector:
             "/v2/reference/news",
             params={
                 "published_utc.gte": run_spec.request_start.astimezone(UTC).isoformat(),
-                "published_utc.lt": run_spec.request_end_exclusive.astimezone(UTC).isoformat(),
+                "published_utc.lt": (
+                    news_end_at or run_spec.request_end_exclusive
+                ).astimezone(UTC).isoformat(),
                 "limit": 1000,
                 "sort": "published_utc",
                 "order": "asc",
@@ -236,11 +246,7 @@ class MassiveCollector:
         news_rows: list[dict[str, object]] = []
         news_chunks: list[dict[str, object]] = []
         start_at = datetime.combine(start_date, time.min, tzinfo=NEW_YORK).astimezone(UTC)
-        range_end_at = datetime.combine(
-            end_date + timedelta(days=1),
-            time(hour=5, minute=30),
-            tzinfo=NEW_YORK,
-        ).astimezone(UTC)
+        range_end_at = backfill_cutoff(end_date)
         while start_at < range_end_at:
             end_at = min(range_end_at, start_at + timedelta(days=news_chunk_days))
             rows = await self._collect_pages(
@@ -262,11 +268,7 @@ class MassiveCollector:
                 }
             )
             start_at = end_at
-        cutoff_at = datetime.combine(
-            end_date + timedelta(days=1),
-            time(hour=5, minute=30),
-            tzinfo=NEW_YORK,
-        ).astimezone(UTC)
+        cutoff_at = backfill_cutoff(end_date)
         range_spec = RunSpec(
             target_date=end_date,
             cutoff_at=cutoff_at,

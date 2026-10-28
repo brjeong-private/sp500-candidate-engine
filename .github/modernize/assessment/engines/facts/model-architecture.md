@@ -1,13 +1,36 @@
 # 후보 선정 모델 아키텍처
 
-갱신일: 2026-10-23
+갱신일: 2026-10-28
+
+**일일 시점 전환:** NY 실행일2026-10-28부터 새 실행·정보 cutoff는04:30 ET
+(EDT08:30Z·KST17:30 / EST09:30Z·KST18:30)다. 이전 실행은05:30이며 기존
+모델 binding·context·manifest·재시도·예측/후보·hash는 그대로다. 주간 Ridge 학습
+일정·범위·20D label·alpha·승격 gate는 변경하지 않는다. 월요일은 직전 실제 거래일
+가격·월요일04:30·일요일 표시일이다. 더 이른 cutoff는 공급자 준비나 추가 데이터의
+수집을 보장하지 않는다. [수집 설계](./ingestion-pipeline.md)의 실제 취득 범위를 따른다.
 
 이 문서는 point-in-time 원천 데이터가 Qlib 특징, label, 모델 평가, 일일 score와
 MEDIUM 정량 후보 20개로 변환되는 계약을 정의한다. SHORT_5D 레거시 5~10개는 유지한다.
 외부 전달은 기존 5~10개에서 20개로 변경하며 최종 통합·전달 어댑터는 구현·기본 비활성이다.
 후보는 후속 상세 분석 대상이며 매수 신호나 수익 보장이 아니다.
 
-## 현재 serving·연구·승격 구분
+## 현재 Ridge serving — 2026-10-25
+
+W43 주간 학습 run `4b03b9ab-072e-5a4f-8064-d242e3677f40`은 `PROMOTED`이며,
+활성 MEDIUM_20D Ridge/CHAMPION은 `9017d8a4-ed73-5031-a05d-36d899e6330c`다.
+실제 Job 성공·Candidate activation smoke·schema-v3 `ridge.json` 158차원과
+재학습 없는 Durable 완료 확인을 20:41 KST에 확인했다.
+
+신규 기본 정책 `weekly-v3-20d-ridge`는 Ridge를 challenger로 고정한다.
+LightGBM·momentum 비교 지표와 v1/v2 기록은 보존하며 기존 Alpha158 RAW·
+20D label/score·PRICE_RETURN·Ridge alpha=10과 성능 임계값 유예는 유지한다.
+주간 v3만 명시적으로 Ridge packaging을 허용하고 fitted median imputer·scaler·
+계수·feature 순서·checkpoint hash와 실제 특징의 float32/64·NaN 예측 동등성을 확인한다.
+serving에서 pickle/refit은 금지하며 DAILY는 active assignment를 새 실행에 고정한다.
+기존 고정 실행·후보·연구 eligibility·LLM/Fusion 정책은 바꾸지 않는다.
+artifact hash와 배포/실행 경계는 [모델 변경 이력](../../../../../MODEL_CHANGELOG.md)을 따른다.
+
+## 전환 전 serving·연구·승격 구분 — 2026-10-23
 
 | 구분 | 2026-10-23 확인 내용 |
 |---|---|
@@ -21,7 +44,8 @@ MEDIUM 정량 후보 20개로 변환되는 계약을 정의한다. SHORT_5D 레�
 
 Ridge schema-v3 numeric JSON은 fitted median imputer·StandardScaler·계수·feature 순서를
 보존한다. serving에서 pickle을 읽거나 processor를 refit하지 않는다. 기존 LightGBM
-schema-v2와 정규 weekly packaging 기본값은 바꾸지 않았고, 연구 binder만 `allow_ridge=True`를 쓴다.
+schema-v2와 정규 weekly packaging 기본값은 당시 바꾸지 않았고, 연구 binder만
+`allow_ridge=True`를 사용했다. 10월25일의 정규 주간 v3 허용은 위 신규 계약을 따른다.
 `historical-membership-price-research-v1`은 9issuer 제외·공식 역사 상태 미인증인
 `EXPERIMENTAL_RESEARCH_ELIGIBILITY`이며 정규 DAILY의 적격성 정책이 아니다.
 
@@ -179,7 +203,7 @@ Alpha158을 사용해 각각 다음 5거래일과 20거래일 가격 수익률�
 3. `OPERATIONAL_REPLAY`에서는 `observed_at <= cutoff_at`도 적용한다.
 4. `HISTORICAL_RECONSTRUCTION`을 당시 운영 입력의 완전 재현으로 표현하지 않는다.
 5. 특징 계산용 가격 이력과 해당 날짜의 후보 membership을 분리한다.
-6. 가격 특징 기준일은 완료된 거래 세션 D다. 일일 실행은 다음 날 05:30 ET이므로 향후 이벤트 특징에는 실제 cutoff를 명시한다. 장 마감 기준 실험과 05:30 ET 기준 실험을 혼용하지 않는다.
+6. 가격 특징 기준일은 완료된 거래 세션 D다. 일일 실행은 다음 달력일04:30 ET(전환 전05:30)이므로 향후 이벤트 특징에는 실제 cutoff를 명시한다. 장 마감·기존05:30·신규04:30 기준 실험을 혼용하지 않는다.
 
 #### 기업행동 조정
 

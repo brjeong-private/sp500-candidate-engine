@@ -1,6 +1,15 @@
 # Durable Functions 오케스트레이터 아키텍처
 
-갱신일: 2026-10-23
+갱신일: 2026-10-28
+
+**04:30 시행:** 뉴욕 실행일2026-10-28부터 일일 gate와 새 정보 cutoff를 함께
+04:30 ET로 적용한다. UTC 매시30분 timer·멱등성 ID는 유지하며05:30에는 재시작하지 않는다.
+첫 tick은10월28일08:30Z·KST17:30(가격일10월27일), 겨울에는09:30Z·KST18:30이다.
+이전05:30·고정 context/cutoff·재시도·Durable history·기존 결과는 보존한다.
+월요일 gate와 Backend 응답 검증도 같은 시행일 규칙을 사용하며 직전 실제 거래일
+가격·월요일 cutoff·일요일 표시일을 분리한다. 기존10월26일05:30은 그대로다.
+주간 학습 일정·범위는 변경하지 않는다. Backend `data_complete`는 시간 gate이며
+공급자 준비·전체 완료 보장이 아니다. 아래 날짜가 붙은 배포 기록은 당시 상태다.
 
 이 문서는 Candidate Engine의 일일 실행과 외부 분석 시스템 전달을 조정하는
 `orchestrator/`의 기준 설계다. 오케스트레이터는 수집·전처리·모델 점수·후보 선정
@@ -20,7 +29,7 @@ start/status와 독립 model 결과는 구현됐다. 2026-10-17 주간 전용 �
 
 | 영역 | 오케스트레이터 책임 | 비책임 |
 |---|---|---|
-| 일정 | 05:30 ET gate, 날짜별 MEDIUM_20D 단일 실행 | 거래 세션 원장 생성 |
+| 일정 | 04:30 ET gate, 날짜별 MEDIUM_20D 단일 실행; 이전05:30 보존 | 거래 세션 원장 생성 |
 | 주간 일정 | New York 주말 hourly gate, ISO week parent와 모델별 child | XNYS 원장·manifest 생성 |
 | 주간 학습 조정 | weekly API 접수·상태, Container Apps Job start/status, activation smoke | 학습·promotion·active pointer 계산 |
 | guardian | 15분마다 readiness와 승인된 제한 복구 | pipeline 시작·terminal 재실행 |
@@ -39,7 +48,7 @@ flowchart TB
     subgraph Trigger["Trigger and Durable Control"]
         Timer["Hourly timer<br/>UTC minute 30"]
         Guardian["15 minute resource guardian"]
-        Gate["05:30 America New York gate<br/>previous calendar date"]
+        Gate["04:30 America New York gate<br/>dated transition · previous calendar date"]
         Medium["MEDIUM_20D daily<br/>candidate-daily-date-medium_20d"]
         Workflow["Replay-safe model orchestrator"]
         DurableState[("Storage<br/>history queues tables")]
@@ -178,9 +187,9 @@ sequenceDiagram
     participant A as ACS Email
 
     T->>T: Convert UTC to America/New_York
-    alt Local time is not 05:30
+    alt Local time is not the dated daily gate
         T-->>T: Exit
-    else Local time is 05:30
+    else Local time is the dated daily gate
         T->>M: Start candidate-daily-date-medium_20d
         M->>C: Query XNYS exchange session
         alt Not an exchange session
@@ -218,7 +227,7 @@ sequenceDiagram
 ```
 
 타이머는 UTC 기준 매시 30분 실행되지만 `America/New_York` 변환 결과가 정확히
-05:30일 때만 진행한다. 대상일은 현지 직전 달력 날짜이며, Candidate의 XNYS session
+04:30일 때만 진행한다(2026-10-28 전05:30). 대상일은 현지 직전 달력 날짜이며, Candidate의 XNYS session
 조회 결과가 비거래일이면 외부 분석을 시작하지 않는다. 이 구조는 DST 전환과 주말·휴장
 판정을 서로 분리한다.
 
@@ -359,7 +368,7 @@ private 연결 실패 시 fail closed한다. Durable Task Scheduler는 사용하
 | 구현 | 역할 |
 |---|---|
 | `orchestrator/function_app.py` | hourly daily/weekly gate, 15분 guardian, parent/child와 activity 등록 |
-| `orchestrator/scheduler.py` | DST-aware 05:30·New York 주말 gate와 deterministic ID |
+| `orchestrator/scheduler.py` | DST-aware 실행일별04:30/이전05:30·변경 없는 NY 주간 gate와 deterministic ID |
 | `orchestrator/workflow.py` | 일일 MEDIUM 단독·신규 주간 MEDIUM 전용·과거 두 목적 history·legacy dual·replay-safe child |
 | `orchestrator/clients.py` | Candidate·weekly·Portal·Job ARM·ACS 외부 계약과 검증 |
 | `orchestrator/guardian.py` | 15분 readiness·제한 복구와 실패 알림 |

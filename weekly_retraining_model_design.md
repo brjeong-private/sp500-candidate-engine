@@ -1,6 +1,6 @@
 # 주간 재학습 모델 설계
 
-갱신일: 2026-10-23
+갱신일: 2026-10-25
 
 ## 1. 목적과 범위
 
@@ -11,9 +11,12 @@ immutable model artifact, PostgreSQL active assignment와 DAILY pinning 계약�
 ### 1.1 현재 승인된 신규 실행 정책
 
 2026-10-18부터 신규 정규 주말 실행은 **MEDIUM_20D만** 예약한다.
-Backend 기본 정책은 `weekly_retraining_v2.yaml`의
-`weekly-v2-20d-performance-suspended`이며 신규 SHORT_5D 접수는 거부한다.
-기존 `weekly-v1` run과 두 목적의 과거 Durable history는 보존한다.
+2026-10-25 사용자 승인 이후 Backend 기본 정책은 `weekly_retraining_v3.yaml`의
+`weekly-v3-20d-ridge`이며 신규 SHORT_5D 접수는 거부한다. 기존 `weekly-v1`·
+`weekly-v2-20d-performance-suspended` run과 과거 Durable history는 보존한다.
+신규 challenger는 Ridge로 고정하되 LightGBM·momentum 평가 지표는 보존한다.
+Ridge는 schema-v3 수치 JSON의 학습된 processor·계수와 실제 특징 예측 동등성을
+검증한 후 패키징하며, 운영 추론에서 pickle을 로드하거나 processor를 다시 fit하지 않는다.
 
 사용자 확인에 따라 다음 별도 지시까지 Rank IC·구간 Rank IC 중앙값·Top-10 순수익률·
 최대낙폭의 절대/상대 성능 기준만 임시로 강제하지 않는다. 지표·임계값·원래 `passed`는
@@ -21,12 +24,22 @@ Backend 기본 정책은 `weekly_retraining_v2.yaml`의
 finite 지표, 입력·시점·artifact 검증과 CAS·smoke·rollback은 유지한다.
 이를 모델 성능 개선이나 과거 REJECT 판정의 취소로 해석하지 않는다.
 
-이번 주 6개 run의 모든 미달 지표와 기준 복구 절차는
+W42의 6개 run 미달 지표와 기준 복구 절차는
 [후속 확인 문서](WEEKLY-MODEL-FOLLOW-UP-2026-W42.md)에 남긴다.
 2026-10-18 코드 revision `7f12171`의 Backend·학습 Job 이미지·Function 운영 배포와
-비학습 정책 smoke를 완료했다. 실제 신규 재학습·승격·활성화 E2E는 실행하지 않았다.
+비학습 정책 smoke를 완료했다. 당시 신규 재학습·승격·활성화 E2E는 실행하지 않았다.
 배포 증적은 같은 후속 확인 문서에 기록했다. 아래 구현 현황표는 2026-10-16 설계 당시의
 기록이며, 신규 정책의 코드 범위와 운영 상태는 이 절을 우선한다.
+
+2026-10-25 W43 run `4b03b9ab-072e-5a4f-8064-d242e3677f40`은 실제 학습 Job
+`sp500-candidate-training-v4hnspe` 성공 후 Ridge
+`9017d8a4-ed73-5031-a05d-36d899e6330c`를 `PROMOTED`하고 activation smoke를 통과했다.
+수동 시작 요청의 `instanceId` query가 적용되지 않아 생성된 임의 parent와 정규 timer가
+중복 시도했으나 DB 상태/실행 binding 보호가 두 번째 시도를 거부했다.
+원래 terminal 실패 이력은 보존하고 불필요하게 대기한 수동 parent만 종료했다.
+`candidate-weekly-2026-W43-ridge-verify-v1`은 기존 PROMOTED run을 재사용하여
+Job 재시작·중복 메일 없이 완료 확인을 성공했다. 새 model assignment는 신규 DAILY에만 고정한다.
+이 실행 완료는 아래 남아 있는 accepted manifest equality fence의 구현 완료를 의미하지 않는다.
 
 Candidate Engine의 범위는 다음으로 제한한다.
 

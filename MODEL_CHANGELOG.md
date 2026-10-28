@@ -2,6 +2,34 @@
 
 모델·라벨·전처리·평가·선정 의미가 바뀔 때마다 새 version과 artifact를 생성하고 이 문서에 기록한다. 기존 실행 기록과 artifact는 덮어쓰지 않는다.
 
+## Weekly Ridge challenger policy — 2026-10-25
+
+사용자 승인으로 신규 기본 주간 정책을 `weekly-v3-20d-ridge`로 versioning했다.
+MEDIUM_20D challenger는 Ridge로 고정하고 기존 LightGBM·momentum 비교 지표를 보존한다.
+Alpha158 RAW·20D label/return·Ridge alpha=10은 변경하지 않는다. 기존 모델 설정 파일은
+공통 학습/비교 파라미터 계약으로 유지하고 실제 challenger family는 주간 정책에 고정한다.
+v1/v2는 보존하며 성능 임계값 유예·coverage≥0.8·test blocks≥3·finite·artifact·CAS·
+smoke·rollback을 유지한다. schema-v3 JSON은 fitted imputer/scaler/계수·checkpoint hash를
+보존하고 실제 특징의 float32/64·NaN 예측 동등성을 확인한다.
+배포 지원 추가와 학습 완료·CHAMPION/active assignment 승격은 별도 상태로 확인한다.
+
+2026-10-25 20:41 KST 운영 확인:
+
+- W43 run: `4b03b9ab-072e-5a4f-8064-d242e3677f40`, `PROMOTED`.
+- 학습 Job: `sp500-candidate-training-v4hnspe`, `Succeeded`.
+- 활성 Ridge/CHAMPION: `9017d8a4-ed73-5031-a05d-36d899e6330c`.
+- anchor/label maturity: `2026-10-23`; training cutoff: `2026-10-24T09:31:46.949646Z`.
+- export: `a025a252-b14f-55f2-8ee9-d7bee74bed53`.
+- schema-v3 `ridge.json`, 158 features; manifest SHA-256
+  `c7d33105ca54f288bdee3089dfaed58270f10e287fbd2788c54ccf2394dda500`.
+- numeric weights SHA-256
+  `fc57afe9c32bd91c13cfcb374a138ebe6adbcc9c5bfe197a5e952861d6c68fd8`;
+  registered training checkpoint SHA-256
+  `ada76cb6d2f29af40051160323075b12489a33784b06b8b8ca392ce8d2c8e3b9`.
+- Candidate activation smoke와 별도 재학습 없는 Durable 완료 확인은 성공했다.
+  수동 시작 ID 전달 오류와 정규 timer의 중복 시도 실패 이력은 보존했다.
+  이는 성능 우위의 입증이나 기존 후보의 재계산이 아니다.
+
 ## Live serving identity / non-model production fixes — 2026-10-23
 
 운영 App Settings·source hash와 10월22일 성공 결과 lineage를 대조했다.

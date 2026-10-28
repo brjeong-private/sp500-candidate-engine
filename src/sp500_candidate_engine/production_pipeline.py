@@ -11,7 +11,7 @@ from sp500_candidate_engine.collectors.massive import MassiveCollector
 from sp500_candidate_engine.collectors.sec import SecCollector
 from sp500_candidate_engine.collectors.wikipedia import WikipediaUniverseCollector
 from sp500_candidate_engine.config import Settings
-from sp500_candidate_engine.database import Database
+from sp500_candidate_engine.database import Database, _canonical_hash
 from sp500_candidate_engine.http import RetryingHttpClient
 from sp500_candidate_engine.models import UTC, KnowledgeMode, RunSpec
 from sp500_candidate_engine.production_repository import (
@@ -75,7 +75,12 @@ async def collect_production_inputs(
     target_date: date,
     knowledge_mode: KnowledgeMode = KnowledgeMode.OPERATIONAL_REPLAY,
     migrate_database: bool = True,
+    decision_cutoff: datetime | None = None,
 ) -> ProductionPersistedRun:
+    if decision_cutoff is not None and (
+        decision_cutoff.utcoffset() is None or decision_cutoff > datetime.now(UTC)
+    ):
+        raise ValueError("Collection decision cutoff must be timezone-aware and in the past")
     if settings.massive_api_key is None:
         raise ValueError("MASSIVE_API_KEY is not configured")
     if settings.alpha_vantage_api_key is None:
@@ -99,7 +104,7 @@ async def collect_production_inputs(
 
     provisional_spec = RunSpec(
         target_date=target_date,
-        cutoff_at=datetime.now(UTC),
+        cutoff_at=decision_cutoff or datetime.now(UTC),
         knowledge_mode=KnowledgeMode.HISTORICAL_RECONSTRUCTION,
     )
     async with (
@@ -135,7 +140,10 @@ async def collect_production_inputs(
             requests_per_minute=settings.massive_requests_per_minute,
         ) as massive_collector:
             with logger.stage(target_date, "massive_collection") as stage:
-                massive = await massive_collector.collect(provisional_spec, universe.members)
+                massive = await massive_collector.collect(
+                    provisional_spec, universe.members,
+                    **({"news_end_at": decision_cutoff} if decision_cutoff is not None else {}),
+                )
                 stage.add_details(
                     bars=len(massive.bars),
                     actions=len(massive.actions),
@@ -166,7 +174,10 @@ async def collect_production_inputs(
     run_spec = RunSpec(
         target_date=target_date,
         cutoff_at=final_cutoff,
-        knowledge_mode=knowledge_mode,
+        knowledge_mode=(
+            KnowledgeMode.HISTORICAL_RECONSTRUCTION
+            if decision_cutoff is not None else knowledge_mode
+        ),
     )
     writer = RawSnapshotWriter(settings.raw_data_dir)
     payloads = {
@@ -190,12 +201,19 @@ async def collect_production_inputs(
         result = await asyncio.to_thread(
             repository.persist,
             run_spec=run_spec,
-            config_hash=settings.production_config_hash(),
+            config_hash=(
+                _canonical_hash({
+                    "production_config_hash": settings.production_config_hash(),
+                    "analysis_mode": "monday-refresh-v1", "decision_cutoff": decision_cutoff,
+                })
+                if decision_cutoff is not None else settings.production_config_hash()
+            ),
             universe=universe,
             massive=massive,
             sec=sec,
             alpha=alpha,
             raw_objects=raw_objects,
+            **({"decision_cutoff": decision_cutoff} if decision_cutoff is not None else {}),
         )
         stage.add_details(**production_result_as_dict(result))
         return result

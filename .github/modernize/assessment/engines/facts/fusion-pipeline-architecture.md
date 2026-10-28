@@ -4,7 +4,26 @@
 Fusion은 새 예측 모델이 아니라 MEDIUM 정량·LLM 후보의 선정 방식이다.
 개별 분기와 전체 연결은 [전체 아키텍처](./architecture-diagram.md)를 따른다.
 
-갱신일: 2026-10-23
+갱신일: 2026-10-28
+
+## 현행 cutoff·표시일 전환
+
+NY 실행일2026-10-28부터 새 일일 실행·정보 cutoff는04:30 ET다
+(EDT08:30Z·KST17:30 / EST09:30Z·KST18:30). 이전05:30·기존 context/
+manifest·Quant/LLM binding·재시도·결과·v1 handoff/hash는 소급 변경하지 않는다.
+RRF k=10·섹터2→4·최종20개·전량 ACK 계약은 같다. 주간 학습 일정·범위는 변경하지 않는다.
+
+월요일 주말 재분석의 **읽기 `analysis_date`와 ANALYSIS 날짜 그룹은 직전 일요일**이다.
+제어 요청·Durable ID·lineage는 월요일, 가격은 직전 실제 XNYS 거래일,
+cutoff는 그 월요일 시행 시각이다. 다음11월2일 실행은 가격10월30일·표시11월1일·
+04:30 EST(`09:30Z`)이며 기존10월26일05:30·가격10월23일·표시10월25일은 그대로다.
+일요일 표시는 일요일 정보 cutoff나 일요일 당시 예측이 아니다.
+일반 DAILY·legacy 결과는 가격일을 표시일로 유지하며 기본 PRICE_SESSION 조회도 유지한다.
+읽기 projection 변경으로 기존 v1 payload를 재작성하지 않는다.
+
+04:30은 공급자 준비나 후속 리포트 완료 보장이 아니다. 실제 DAILY 뉴스/SEC 취득
+범위와 `data_complete` 시간 gate는 [수집 설계](./ingestion-pipeline.md)를 따른다.
+아래 날짜별 cutoff·모델·실행 사례는 당시 증적으로 보존한다.
 
 ## 1. 현행 독립 실행 구조
 

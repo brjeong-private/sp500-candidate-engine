@@ -131,7 +131,13 @@ Quant·LLM 공통 universe cutoff와 Quant 성공 cache fence, DB/외부 동일 
 
 ### 5.3 수집기 재사용
 
-운영 목표 원천은 Massive Stocks Basic(가격·기업행위·뉴스), SEC EDGAR(식별자·공시·재무), Alpha Vantage(실적 일정)다. 매일 05:30 America/New_York에 한 번 실행하며 공급자별 quota가 독립인 lane은 병렬 처리한다.
+운영 목표 원천은 Massive Stocks Basic(가격·기업행위·뉴스), SEC EDGAR(식별자·공시·재무), Alpha Vantage(실적 일정)다. NY 실행일2026-10-28부터 매일04:30 America/New_York에 한 번 실행하며 공급자별 quota가 독립인 lane은 병렬 처리한다. 이전05:30·고정 context/cutoff·재시도·데이터·hash는 보존하고 주간 학습 일정·범위는 변경하지 않는다.
+
+04:30은 EDT08:30Z·KST17:30 / EST09:30Z·KST18:30이다. 월요일 재분석은 직전
+실제 거래일 가격·월요일 cutoff·일요일 표시일을 구분한다. `data_complete`는 시간 gate이지
+공급자 준비 SLA가 아니다. 실제 DAILY SEC는 참조 JSON만 갱신하고 bulk 공시/재무는
+별도 경로다. 일반 DAILY 뉴스는 기존 D+1 NY00:00 상한이며 월요일 명시적 뉴스·
+range backfill만 해당 cutoff까지 요청한다. 모든 원천의04:30 신선도나 개장 전 완료는 보장하지 않는다.
 
 - Massive는 전체 collector가 하나의 분당 5회 limiter를 공유한다. grouped daily를 우선 사용하고 미지원 시 503 ticker fallback은 약 101분을 허용한다.
 - Massive Basic 가격은 장 마감·과거 2년이므로 초기 목표의 3~5년 가격은 상위 플랜이나 별도 backfill 없이는 충족되지 않는다.

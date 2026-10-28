@@ -1,6 +1,6 @@
 # 일 1회 후보 선정 수집 파이프라인
 
-갱신일: 2026-10-23
+갱신일: 2026-10-28
 
 ## 목표와 범위
 
@@ -18,29 +18,48 @@
 
 | 항목 | 설계 |
 |---|---|
-| scheduler | 매일 05:30 America/New_York |
-| 처리 세션 | gate 직전 달력 날짜; XNYS 비거래일이면 skip |
+| scheduler | NY 실행일 2026-10-28부터 매일04:30 America/New_York; 이전 실행일05:30 보존 |
+| 처리 세션 | gate 직전 달력 날짜; 승인된 월요일 재분석은 직전 실제 XNYS 거래일 가격 |
 | 거래일 | 전체 수집 후 core gate와 후보 단계 실행 |
-| 주말·휴장일 | 정규 Durable는 skip; CLI의 별도 reference refresh 설계와 구분 |
-| 목표 완료 | grouped endpoint 사용 시 06:00 ET 이내, per-ticker fallback 시 약 07:30 ET |
+| 주말·휴장일 | 비거래일 정규 skip; 월요일 승인 경로는 별도 context·월요일 cutoff·일요일 표시일 |
+| 완료 보장 | 공급자 준비 SLA·개장 전 전체 후보/외부 리포트 완료 보장 없음 |
 
-05:30 ET를 선택한 근거:
+### 04:30 전환과 실제 데이터 준비 경계
 
-1. Massive EOD 데이터가 전일 장 마감 이후 준비될 시간을 둔다.
-2. SEC nightly bulk ZIP이 약 03:00 ET에 갱신된 이후다.
-3. fallback 503 ticker 수집이 약 101분 걸려도 다음 정규장 09:30 ET 전에 완료 가능하다.
-4. 한국 시간은 서머타임에 따라 변하므로 고정 KST가 아니라 ET schedule을 사용한다.
+첫 적용은 가격일10월27일·실행10월28일04:30 EDT(`08:30Z`, KST17:30)이다.
+겨울 EST에는09:30Z·KST18:30이다. 실행·정보 cutoff를 함께 당기므로 미래 시각의
+정보를 미리 허용하지 않는다. 기존 데이터·context·manifest·cutoff·재시도·hash는
+변경하지 않으며 `backfill_cutoff(D)`는 D+1 **달력일**의 시행일별 시각을 계산한다.
+주간 학습 일정과 범위는 그대로다. 다음 월요일11월2일은04:30 EST(`09:30Z`),
+가격일10월30일·표시일11월1일이며 기존10월26일05:30은 유지한다.
+
+과거05:30 설명의 SEC03시 ZIP 대기는 현행 DAILY 필수조건이 아니다.
+실제 DAILY는 SEC `company_tickers_exchange.json` 참조를 갱신하고, submissions/
+companyfacts bulk ZIP은 별도 backfill 경로다. 따라서 SEC 재무·공시 본체의 일일
+신선도를 보장하지 않는다. 아래 bulk 구조·quota는 이 별도 경로와 설계 능력을 포함한다.
+일일 SEC bulk 다운로드를 새로 도입하는 변경이 아니다.
+
+`data_complete`는 공급자 응답을 미리 조회하는 readiness가 아니라 XNYS 거래일과
+`backfill_cutoff(D) <= now` 시간 gate다. 실제 bars·SPY·coverage는 수집 품질 검사로 검증한다.
+10월28일 검토의 최근 정규6회는503종목·누락0·수집90–116초였으나04:30 관측은 없었고,
+공식04:30 제공 완료 SLA도 확인하지 못했다. 503 ticker fallback의 약101분은 공유
+5req/min의 산술 최소 추정이지 전체 완료 상한이 아니다. 오류를 준비 완료로 간주하거나
+누락을 성공으로 대체하지 않는다.
+
+일반 DAILY 뉴스 요청은 기존 D+1 NY00:00 상한을 유지한다. 월요일 명시적 뉴스와
+range backfill만 해당 cutoff까지 요청하며, cutoff가04:30이라고 모든 뉴스·공시가
+04:30까지 수집된다는 뜻은 아니다. 수집 관측 시각·원공개 시각·정보 cutoff는 별개다.
 
 ### 운영 trigger와 재실행
 
 구현된 운영 trigger는 private Storage backend를 사용하는 `orchestrator/`의 Python
 Durable Functions다. Azure Functions timer는 UTC 매시 30분 깨어나
-`America/New_York` 05:30 게이트를 통과할 때만 직전 달력 날짜의
+`America/New_York` 04:30 게이트(전환 전05:30)를 통과할 때만 직전 달력 날짜의
 `candidate-daily-YYYY-MM-DD-medium_20d` 단일 실행을 시작한다.
 정기 일일 실행은 `MEDIUM_20D`만 사용하며 기존 `SHORT_5D`와 명시적 API 모델 선택,
 기존 dual orchestration·과거 두 목적 주간 history는 유지하되 신규 주말은 MEDIUM만 학습한다. Candidate `exchange-sessions`
 조회에서 XNYS 거래일이 아니면 Candidate 파이프라인을 시작하지 않는다. 따라서 위
-표의 주말·휴장일 reference refresh는 수집 CLI의 설계 동작이며 현재 외부 Durable
+별도 주말·휴장일 reference refresh는 수집 CLI의 설계 동작이며 현재 외부 Durable
 trigger가 자동 호출하는 경로는 아니다.
 
 일일 실행은 Candidate 제출 전에 같은 날짜·모델의 완전한 terminal selection을
@@ -53,7 +72,7 @@ key가 각 계층에서 중복을 독립 차단한다. 별도 resource guardian�
 
 ### 수집·선정 실패의 분리와 cutoff
 
-최신 D 정규 실행의 입력 상한은 D+1 달력일 NY 05:30(DST 반영)이며 실패 복구는
+최신 D 정규 실행의 입력 상한은 D+1 달력일 NY04:30(10월28일 전05:30, DST 반영)이며 실패 복구는
 원래 context·manifest·cutoff를 보존한다. 명시적 역사 backfill의 기존 계약은 변경하지 않는다.
 Quant export와 LLM은 같은 manifest의 universe를 공개·적용·원천 가용 시각까지
 검사해 선택하고 운영 replay에서는 fetched 시각도 제한한다. 단순 최신 명단이나
@@ -244,7 +263,7 @@ activity에서만 발생한다. 운영 KQL은
 | Massive splits | 31일 비중첩 chunk + pagination | chunk별 최대 100 page |
 | Massive dividends | 31일 비중첩 chunk + pagination | 요청 종료일 이후 90일 포함, chunk별 최대 100 page |
 | Massive news | 1회 + pagination | 무료 범위와 page cap 적용 |
-| SEC | ticker JSON 1 + bulk ZIP 2 | 변경 없으면 304 |
+| SEC | DAILY ticker JSON 1; bulk ZIP 2는 별도 backfill | 변경 없으면 304; 일일 filings/facts 갱신 보장 아님 |
 | Alpha Vantage | earnings 전체 목록 1회 | retry 포함 최대 3회 |
 | calendar/universe/halt | 원천별 1회 수준 | 조건부 요청 사용 |
 
@@ -330,9 +349,9 @@ Massive의 네 endpoint를 동시에 호출하는 것처럼 보이더라도 실�
 
 이 범위는 XNYS 65세션, Massive 기본 요청 81회, 최소 quota 시간 17분으로 계산된다. pagination은 별도이므로 실제 요청 수는 더 많을 수 있다. Alpha historical 요청은 0회다.
 
-현재 `run-backfill`은 Massive grouped daily 가격, 31일 chunk 범위 dividend·split, 주 단위 news, SEC submissions·companyfacts를 수집하고 날짜별 05:30 ET cutoff delta snapshot과 reconstruction manifest를 생성한다. Wikipedia cutoff 직전 revision에 유효한 constituents 표가 없으면 미래 revision을 사용하지 않고 이전 10개 revision 중 첫 유효 표를 선택한다. Alpha historical earnings는 제외한다.
+현재 `run-backfill`은 Massive grouped daily 가격, 31일 chunk 범위 dividend·split, 주 단위 news, SEC submissions·companyfacts를 수집하고 실행일별 cutoff delta snapshot과 reconstruction manifest를 생성한다. Wikipedia cutoff 직전 revision에 유효한 constituents 표가 없으면 미래 revision을 사용하지 않고 이전 10개 revision 중 첫 유효 표를 선택한다. Alpha historical earnings는 제외한다.
 
-최대 데이터 backfill의 일별 cutoff는 거래 세션 다음 날 `05:30 America/New_York`로 고정한다. range raw snapshot은 parent run에만 연결하고, 뉴스 `published_at`, 배당 `declaration_date`, split `execution_date`, SEC `accepted_at`이 cutoff 이하인 항목만 날짜별 derived snapshot과 manifest에 포함한다. Alpha historical earnings는 당시 revision을 증명할 수 없어 제외한다.
+최대 데이터 backfill의 일별 cutoff는 거래 세션 다음 달력일의 `scheduled_information_cutoff`다(2026-10-28 전05:30, 이후04:30 America/New_York). 기존 고정 실행을 수정하지 않는다. range raw snapshot은 parent run에만 연결하고, 뉴스 `published_at`, 배당 `declaration_date`, split `execution_date`, SEC `accepted_at`이 cutoff 이하인 항목만 날짜별 derived snapshot과 manifest에 포함한다. Alpha historical earnings는 당시 revision을 증명할 수 없어 제외한다.
 
 ```powershell
 .\.venv\Scripts\python.exe -m sp500_candidate_engine `

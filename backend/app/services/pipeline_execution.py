@@ -16,7 +16,11 @@ import exchange_calendars
 from azure.identity import DefaultAzureCredential
 
 from backend.app.schemas.execution import PipelineRunAccepted, PipelineRunRequest
-from sp500_candidate_engine.backfill import backfill_cutoff, build_backfill_plan
+from sp500_candidate_engine.backfill import (
+    backfill_cutoff,
+    build_backfill_plan,
+    monday_analysis_window,
+)
 from sp500_candidate_engine.batch_pipeline import run_backfill_process, run_daily_process
 from sp500_candidate_engine.config import Settings
 from sp500_candidate_engine.database import Database
@@ -125,6 +129,12 @@ class PipelineExecutionService:
         assert start is not None and end is not None
         if end >= now.date():
             raise ValueError("Only completed historical trading sessions may be requested")
+        if request.analysis_date is not None:
+            price_session, cutoff = monday_analysis_window(request.analysis_date)
+            if start != price_session or cutoff > now:
+                raise ValueError("Monday reanalysis price session/cutoff is not ready")
+            if os.getenv("FUSION_ENABLED", "false").strip().lower() != "true":
+                raise ValueError("Monday reanalysis requires Fusion to be enabled")
         # Validate provider history before asking the finite calendar for a potentially
         # enormous range. The engine's policy accounts for leap-year history boundaries.
         validate_candidate_collection_plan(
@@ -214,6 +224,21 @@ class PipelineExecutionService:
             self._insert_process(
                 connection, process_run_id, request.mode, start, end, len(sessions)
             )
+            if request.analysis_date is not None:
+                price_session, cutoff = monday_analysis_window(request.analysis_date)
+                connection.execute(
+                    "UPDATE ops.process_run SET metadata = metadata || %s::jsonb "
+                    "WHERE process_run_id = %s",
+                    (
+                        json.dumps({
+                            "analysis_date": request.analysis_date.isoformat(),
+                            "price_session_date": price_session.isoformat(),
+                            "decision_cutoff": cutoff.isoformat(),
+                            "analysis_mode": "monday-refresh-v1",
+                        }),
+                        process_run_id,
+                    ),
+                )
             connection.execute(
                 """
                 INSERT INTO ops.backend_pipeline_request(
@@ -309,11 +334,19 @@ class PipelineExecutionService:
                         **kwargs,
                     ),
                     model_purpose=request.model_purpose,
+                    **(
+                        {"decision_cutoff": monday_analysis_window(request.analysis_date)[1]}
+                        if request.analysis_date is not None else {}
+                    ),
                     preselection_runner=(
                         (
                             lambda: self.run_daily_preselections(
                                 target_date=request.date,
                                 process_run_id=process_run_id,
+                                **(
+                                    {"analysis_date": request.analysis_date}
+                                    if request.analysis_date is not None else {}
+                                ),
                             )
                         )
                         if request.model_purpose == "MEDIUM_20D"
@@ -528,6 +561,7 @@ class PipelineExecutionService:
         *,
         target_date: date,
         process_run_id: uuid.UUID,
+        analysis_date: date | None = None,
     ) -> ParallelPreselectionResult:
         from dataclasses import replace
 
@@ -542,11 +576,17 @@ class PipelineExecutionService:
         from sp500_candidate_engine.llm_preselection.pipeline import run_llm_preselection
         from sp500_candidate_engine.llm_preselection.service import load_runtime_llm_config
 
+        decision_cutoff = backfill_cutoff(target_date)
+        if analysis_date is not None:
+            price_session, decision_cutoff = monday_analysis_window(analysis_date)
+            if price_session != target_date or decision_cutoff > datetime.now(UTC):
+                raise ValueError("Monday reanalysis price session/cutoff is not ready")
         input_context = await asyncio.to_thread(
             HistoricalQlibExportService(self.database).prepare_preselection_context,
             start_date=self.candidate_history_start(target_date),
             end_date=target_date,
-            decision_cutoff=backfill_cutoff(target_date),
+            decision_cutoff=decision_cutoff,
+            **({"require_snapshot_available_by_cutoff": True} if analysis_date is not None else {}),
         )
         enabled = fusion_enabled()
         quant_policy = load_versioned_config(
@@ -570,6 +610,7 @@ class PipelineExecutionService:
                 model_purpose="MEDIUM_20D",
                 process_run_id=process_run_id,
                 input_context=input_context,
+                **({"analysis_date": analysis_date} if analysis_date is not None else {}),
             )
 
         parallel = await run_parallel_preselections(
@@ -621,8 +662,18 @@ class PipelineExecutionService:
         process_run_id: uuid.UUID | None = None,
         input_context: HistoricalInputContext | None = None,
         artifact_override: MaterializedModelArtifact | None = None,
+        analysis_date: date | None = None,
     ) -> SimpleNamespace:
         """Use a provisioned model without training, fitting processors, or fallback."""
+        decision_cutoff = backfill_cutoff(target_date)
+        if analysis_date is not None:
+            price_session, decision_cutoff = monday_analysis_window(analysis_date)
+            if (
+                model_purpose != "MEDIUM_20D" or price_session != target_date
+                or decision_cutoff > datetime.now(UTC)
+                or input_context is None or input_context.cutoff_at != decision_cutoff
+            ):
+                raise ValueError("Monday inference requires its exact frozen input context")
         try:
             contract = MODEL_PURPOSE_CONTRACTS[model_purpose]
         except KeyError as error:
@@ -631,6 +682,7 @@ class PipelineExecutionService:
             self._resolve_daily_artifact_binding(
                 process_run_id=process_run_id,
                 model_purpose=model_purpose,
+                **({"as_of_cutoff": decision_cutoff} if analysis_date is not None else {}),
             )
             if process_run_id is not None
             else None
@@ -786,7 +838,15 @@ class PipelineExecutionService:
             or model_row["return_policy"] != contract["return_policy"]
             or model_row["processor_version_id"] is not None
             or model_row["promotion_status"] not in {"SHADOW", "CHAMPION"}
-            or model_row["training_export_end"] >= target_date
+            or (
+                model_row["training_export_end"] >= target_date
+                if analysis_date is None
+                else (
+                    model_row["training_export_end"] > target_date
+                    or model_row.get("created_at") is None
+                    or model_row["created_at"] > decision_cutoff
+                )
+            )
         ):
             raise RuntimeError(
                 "Pinned registry model is incompatible or includes future training data"
@@ -806,7 +866,7 @@ class PipelineExecutionService:
             end_date=target_date,
             output_root=self.workspace_dir / "data" / "output" / "qlib",
             qlib_version=version("pyqlib"),
-            decision_cutoff=backfill_cutoff(target_date),
+            decision_cutoff=decision_cutoff,
             input_context=input_context,
         )
         research_ids = None
@@ -835,7 +895,7 @@ class PipelineExecutionService:
                 }
                 if len(research_ids) < 20:
                     raise RuntimeError("Research eligibility has fewer than 20 admissible members")
-        if context is None or context["cutoff_at"] > backfill_cutoff(target_date):
+        if context is None or context["cutoff_at"] > decision_cutoff:
             raise RuntimeError("Inference export context exceeds the requested decision cutoff")
         cutoff_at = context["cutoff_at"]
         export_dir = self.workspace_dir / "data" / "output" / "qlib" / str(export.export_run_id)
@@ -992,6 +1052,7 @@ class PipelineExecutionService:
         *,
         process_run_id: uuid.UUID,
         model_purpose: str,
+        as_of_cutoff: datetime | None = None,
     ):
         from backend.app.services.model_artifacts import (
             ArtifactBinding,
@@ -1024,14 +1085,18 @@ class PipelineExecutionService:
                     """
                     SELECT model_purpose, model_version_id, artifact_uri,
                            artifact_hash, blob_etag, blob_version_id, generation,
-                           weekly_run_id
+                           weekly_run_id, activated_at
                       FROM analytics.active_model_assignment
                      WHERE model_purpose = %s
                     """,
                     (model_purpose,),
                 ).fetchone()
                 if assignment is None:
+                    if as_of_cutoff is not None:
+                        raise RuntimeError("Monday reanalysis requires an active model assignment")
                     return None
+                if as_of_cutoff is not None and assignment["activated_at"] > as_of_cutoff:
+                    raise RuntimeError("Active model assignment exceeds the analysis cutoff")
                 binding_payload = {
                     "model_purpose": str(assignment["model_purpose"]),
                     "model_version_id": str(assignment["model_version_id"]),
@@ -1041,6 +1106,10 @@ class PipelineExecutionService:
                     "blob_version_id": assignment["blob_version_id"],
                     "generation": int(assignment["generation"]),
                     "weekly_run_id": str(assignment["weekly_run_id"]),
+                    **(
+                        {"assignment_activated_at": assignment["activated_at"].isoformat()}
+                        if as_of_cutoff is not None else {}
+                    ),
                 }
                 model_bindings = {**model_bindings, model_purpose: binding_payload}
                 connection.execute(
@@ -1059,6 +1128,11 @@ class PipelineExecutionService:
                 or binding_payload.get("model_purpose") != model_purpose
             ):
                 raise RuntimeError("Pinned DAILY model purpose mismatch")
+            if as_of_cutoff is not None and (
+                "assignment_activated_at" not in binding_payload
+                or datetime.fromisoformat(binding_payload["assignment_activated_at"]) > as_of_cutoff
+            ):
+                raise RuntimeError("Pinned model assignment exceeds the analysis cutoff")
 
         binding = ArtifactBinding(
             model_purpose=model_purpose,

@@ -139,6 +139,7 @@ async def run_daily_process(
     candidate_history_start: date | None = None,
     candidate_runner: Callable[..., object] | None = None,
     model_purpose: str = "SHORT_5D",
+    decision_cutoff: datetime | None = None,
     preselection_runner: Callable[
         [], Awaitable[ParallelPreselectionResult]
     ] | None = None,
@@ -180,6 +181,8 @@ async def run_daily_process(
         )
         try:
             collection_options = {"migrate_database": False} if accepted_run else {}
+            if decision_cutoff is not None:
+                collection_options["decision_cutoff"] = decision_cutoff
             result = await collect_production_inputs(
                 settings, target_date=target_date, **collection_options
             )

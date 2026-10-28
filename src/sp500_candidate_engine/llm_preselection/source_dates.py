@@ -111,7 +111,7 @@ def _local_date(value: datetime | date) -> date:
 
 
 def source_bound(url: str, page: str, cutoff_at: datetime) -> tuple[PublicationBound, str]:
-    """Earlier New York days pass on the date alone; the analysis day needs a time before 05:30."""
+    """Earlier NY days pass on the date alone; the analysis day needs a time before its cutoff."""
     from_url, from_page = url_date(url), page_published(page)
     if from_url is None and from_page is None:
         raise SourceDateError("SOURCE_DATE_NOT_FOUND")

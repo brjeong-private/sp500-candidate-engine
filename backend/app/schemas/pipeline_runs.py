@@ -19,6 +19,9 @@ class PipelineRun(ReadModel):
     status: ProcessStatus
     range_start: date
     range_end: date
+    analysis_date: date | None = None
+    decision_cutoff: datetime | None = None
+    analysis_mode: Literal["monday-refresh-v1"] | None = None
     total_dates: int
     completed_dates: int
     success_dates: int

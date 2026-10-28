@@ -33,11 +33,32 @@ NY05:30의 원래 context/cutoff를 유지한다. Quant/LLM 공통 universe sele
 최초 DAILY의 `PARTIAL_SUCCESS`·실패 Fusion은 보존하며 ACK를 외부 보고서 완료로
 취급하지 않는다. 이 독립 복구가 Durable history나 최초 process 상태를 덮어쓰지는 않는다.
 
+2026-10-25에는 Durable SDK의 미존재 실행 상태가 `None`이 아닌 falsy status 객체인 점을
+반영한 주간 첫 실행 guard를 운영 배포했다. FC1 배포 ZIP의 소스 파일은 Linux에서 읽을 수
+있는 `0644` 권한을 사용하며, 원본 hash·host Running을 확인했다.
+W43은 `weekly-v3-20d-ridge`로 학습 Job 성공·Ridge 활성화·activation smoke를 확인했다.
+수동 시작은 `/runtime/webhooks/durabletask/orchestrators/{functionName}/{instanceId}`의
+**경로 ID**를 사용하고 응답 `id`가 일치하는지 확인해야 한다. `instanceId` query는
+적용되지 않아 임의 parent를 만들 수 있다.
+이번 중복 시작의 terminal 실패 이력은 보존했고 대기한 임의 수동 parent만 종료했다.
+별도 `candidate-weekly-2026-W43-ridge-verify-v1`은 이미 PROMOTED인 동일 run을 재사용해
+재학습·중복 메일 없이 `SUCCEEDED`로 완료했다. 상세 모델 ID는
+[모델 변경 이력](../MODEL_CHANGELOG.md)을 따른다.
+
 ## Azure 구성
+
+**2026-10-28 시행:** NY 실행일이 이날 이상이면 일일 gate와 새 정보 cutoff는
+04:30 ET다(EDT08:30Z·KST17:30 / EST09:30Z·KST18:30).
+그 이전 실행은05:30이며 원래 context/cutoff·재시도·Durable history를 보존한다.
+UTC 매시30분 timer·멱등성 ID는 유지하고 전환 후05:30 중복 실행은 하지 않는다.
+월요일도 동일 규칙을 사용해 11월2일04:30에 10월30일 가격·11월1일 표시일을 적용한다.
+기존 10월26일 월요일05:30과10월25일 표시일·handoff/hash는 그대로다.
+주간 학습 gate·범위·정책은 변경하지 않는다. 아래 과거 운영 증적의05:30은 소급 변경하지 않는다.
+Backend `data_complete`는 공급자 준비 보장이 아닌 시간 gate다.
 
 ```mermaid
 flowchart LR
-    Timer["Hourly gate<br/>05:30 ET daily + NY weekend weekly"] --> Function["Python Durable Functions<br/>Linux FC1"]
+    Timer["Hourly gate<br/>04:30 ET daily + unchanged NY weekend weekly"] --> Function["Python Durable Functions<br/>Linux FC1"]
     Storage["Private Azure Storage<br/>Durable history·task state<br/>FC1 runtime·deployment package"] --> Function
     VNet["West US 3 VNet<br/>FC1 delegated subnet"] --> Function
     Function -->|"private DNS + endpoints"| Storage
@@ -67,8 +88,12 @@ event v2·Fusion·전량 handoff가 활성화됐고 단독 stage 제어는 Candi
 배포됐다. gate·고정 input·ACK·오류 재시도는 이 문서의 계약과
 [Telemetry·KQL 런북](../.github/modernize/assessment/engines/facts/orchestrator-telemetry-runbook.md)을 따른다.
 
-1. 타이머는 매시 30분(UTC)에 실행되고 `America/New_York` 현지 시각 05:30에만
+1. 타이머는 매시 30분(UTC)에 실행되고 `America/New_York` 현지 시각 04:30에만
    직전 달력 날짜의 `MEDIUM_20D` 단일 `daily_orchestrator`를 시작한다.
+   `MONDAY_REANALYSIS_ENABLED=true`이면 월요일은 별도 `monday_refresh=true` 입력과
+   월요일 날짜의 Durable ID로 실행한다. `check_monday_session`이 Backend 거래소
+   달력에서 직전 실제 거래일과 시행일별 월요일 cutoff를 조회한다. 정상 금요일 완료나
+   일요일 skip은 이 실행을 대체하지 않는다. 기본값은 false이며 배포 후 별도 활성화한다.
    instance ID는 `candidate-daily-YYYY-MM-DD-medium_20d`이며 활성 instance는
    재사용한다. terminal instance는 정기 시각에 재시작할 수 있지만 기존 selection
    검사가 업무 중복을 막는다. 전환 전 dual 부모가 활성 상태이면 새 실행을 시작하지 않는다.
@@ -163,6 +188,12 @@ backend 계약이고 Durable history가 active pointer를 대신하지 않는다
 
 모델 종결 상태는 `SUCCEEDED`, `SKIPPED_EXISTING`, `PARTIAL_FAILED`, `TIMED_OUT`,
 `FAILED`다. 비거래일은 `SUCCEEDED`와 `skipped=true`로 기록한다.
+승인된 월요일 재분석은 이 skip의 예외다. 로그/메일의 분석일은 월요일, handoff의
+`price_session_date`는 직전 거래일이며 `cutoff_at`은 월요일 NY04:30(전환 전05:30)이다. 원래 금요일
+완료와 실행 identity는 유지한다. Fusion 읽기 API와 Portal의 표시 분석일만 직전 일요일로
+구분하며, 월요일 cutoff를 일요일로 소급하지 않는다. 다음 화요일의 정규 결과는 월요일
+가격일 그대로 표시한다. 원래 금요일 결과·skip 이력을 변경하지 않고 새 결과 ID로
+전달하며 기존 20개 전량 ACK 계약을 유지한다.
 신규 실행은 모델별 `STARTED`와 terminal Email을 보내며 제목은
 `[candidate-orchestrator] {MODEL_PURPOSE} {YYYY-MM-DD} {STATE}`다.
 `SKIPPED_EXISTING`은 STARTED 없이 terminal Email만 보낸다.
@@ -224,7 +255,7 @@ Invoke-RestMethod `
 `x-functions-key` header로 전달해야 한다. 같은 날짜·모델 목적 요청은 기존
 인스턴스를 재사용한다.
 
-날짜별 dual 수동 endpoint는 제공하지 않는다. 05:30 ET timer는 `MEDIUM_20D`만
+날짜별 dual 수동 endpoint는 제공하지 않는다. 04:30 ET timer는 `MEDIUM_20D`만
 실행하며, 위 endpoint에서는 기존처럼 `SHORT_5D`와 `MEDIUM_20D`를 명시할 수 있다.
 신규 주간 재학습은 MEDIUM_20D만 학습·평가한다.
 

@@ -14,6 +14,15 @@ from sp500_candidate_engine.source_harness import (
     validate_candidate_collection_plan,
 )
 
+EARLY_DAILY_CUTOFF_FROM = date(2026, 10, 28)
+
+
+def scheduled_information_cutoff(execution_date: date) -> datetime:
+    hour = 4 if execution_date >= EARLY_DAILY_CUTOFF_FROM else 5
+    return datetime.combine(
+        execution_date, time(hour=hour, minute=30), tzinfo=NEW_YORK
+    ).astimezone(UTC)
+
 
 @dataclass(frozen=True)
 class BackfillPlan:
@@ -51,11 +60,18 @@ def xnyse_sessions(start_date: date, end_date: date) -> tuple[date, ...]:
 
 
 def backfill_cutoff(session_date: date) -> datetime:
-    return datetime.combine(
-        session_date + timedelta(days=1),
-        time(hour=5, minute=30),
-        tzinfo=NEW_YORK,
-    ).astimezone(UTC)
+    return scheduled_information_cutoff(session_date + timedelta(days=1))
+
+
+def monday_analysis_window(analysis_date: date) -> tuple[date, datetime]:
+    if analysis_date.weekday() != 0:
+        raise ValueError("Weekend reanalysis requires a Monday analysis_date")
+    calendar = exchange_calendars.get_calendar("XNYS")
+    price_session = calendar.date_to_session(
+        (analysis_date - timedelta(days=1)).isoformat(), direction="previous"
+    ).date()
+    cutoff = scheduled_information_cutoff(analysis_date)
+    return price_session, cutoff
 
 
 def previous_backfill_cutoff(session_date: date) -> datetime:

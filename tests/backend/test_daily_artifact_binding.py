@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+
+import pytest
 
 from backend.app.services.pipeline_execution import PipelineExecutionService
 
@@ -105,3 +108,48 @@ def test_daily_binding_falls_back_only_when_assignment_is_absent() -> None:
 
     assert artifact is None
     loader.load.assert_not_called()
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_monday_binding_requires_assignment_activation_before_cutoff(late):
+    cutoff = datetime(2026, 10, 26, 9, 30, tzinfo=UTC)
+    model_id = uuid.uuid4()
+    metadata = {}
+    assignment = {
+        "model_purpose": "MEDIUM_20D", "model_version_id": model_id,
+        "artifact_uri": "https://models.blob.core.windows.net/artifacts/manifest.json",
+        "artifact_hash": "a" * 64, "blob_etag": '"etag"', "blob_version_id": None,
+        "generation": 5, "weekly_run_id": uuid.uuid4(),
+        "activated_at": cutoff + timedelta(seconds=1) if late else cutoff - timedelta(days=1),
+    }
+
+    def execute(query, params):
+        if "SELECT metadata" in query:
+            return Result({"metadata": metadata})
+        if "active_model_assignment" in query:
+            return Result(assignment)
+        if "UPDATE ops.process_run" in query:
+            metadata.update(__import__("json").loads(params[0]))
+            return Result(None)
+        raise AssertionError(query)
+
+    connection = MagicMock()
+    connection.execute.side_effect = execute
+    database = MagicMock()
+    database.connect.return_value.__enter__.return_value = connection
+    loader = MagicMock()
+    loader.load.return_value = SimpleNamespace(manifest=SimpleNamespace(model_version_id=model_id))
+    service = _service(database, loader)
+    if late:
+        with pytest.raises(RuntimeError, match="analysis cutoff"):
+            service._resolve_daily_artifact_binding(
+                process_run_id=uuid.uuid4(), model_purpose="MEDIUM_20D", as_of_cutoff=cutoff,
+            )
+        loader.load.assert_not_called()
+    else:
+        service._resolve_daily_artifact_binding(
+            process_run_id=uuid.uuid4(), model_purpose="MEDIUM_20D", as_of_cutoff=cutoff,
+        )
+        assert metadata["model_bindings"]["MEDIUM_20D"]["assignment_activated_at"] == (
+            assignment["activated_at"].isoformat()
+        )

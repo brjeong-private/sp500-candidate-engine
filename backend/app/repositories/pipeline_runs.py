@@ -18,6 +18,9 @@ from backend.app.schemas.pipeline_runs import (
 _RUN_SELECT = """
     p.process_run_id, p.parent_process_run_id, p.process_type,
     COALESCE(r.status, p.status) AS status, p.range_start, p.range_end,
+    (p.metadata ->> 'analysis_date')::date AS analysis_date,
+    (p.metadata ->> 'decision_cutoff')::timestamptz AS decision_cutoff,
+    p.metadata ->> 'analysis_mode' AS analysis_mode,
     p.total_dates, p.completed_dates, p.success_dates, p.failed_dates,
     p.retry_required_dates, p.retry_attempted_dates, p.started_at, p.heartbeat_at,
     CASE WHEN r.process_run_id IS NOT NULL THEN r.finished_at

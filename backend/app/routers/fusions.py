@@ -34,12 +34,14 @@ def list_fusions_with_reasons(
     config_hash: Annotated[str | None, Query(pattern="^[0-9a-f]{64}$")] = None,
     cursor: Annotated[str | None, Query(max_length=4096)] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    date_basis: Literal["PRICE_SESSION", "ANALYSIS"] = "PRICE_SESSION",
 ) -> Page[FusionRunWithReasons]:
     repository = FusionReadRepository(database)
     page = repository.list_runs(
         exact_date=date, start_date=start_date, end_date=end_date,
         quant_selection_run_id=quant_selection_run_id, cursor=cursor, limit=limit,
         policy_version=policy_version, config_hash=config_hash,
+        date_basis=date_basis,
     )
     return Page[FusionRunWithReasons](
         items=[repository.with_reasons(run) for run in page.items],
@@ -65,11 +67,13 @@ def list_fusions(
     config_hash: Annotated[str | None, Query(pattern="^[0-9a-f]{64}$")] = None,
     cursor: Annotated[str | None, Query(max_length=4096)] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    date_basis: Literal["PRICE_SESSION", "ANALYSIS"] = "PRICE_SESSION",
 ) -> Page[FusionRun]:
     return FusionReadRepository(database).list_runs(
         exact_date=date, start_date=start_date, end_date=end_date,
         quant_selection_run_id=quant_selection_run_id, cursor=cursor, limit=limit,
         policy_version=policy_version, config_hash=config_hash,
+        date_basis=date_basis,
     )
 
 

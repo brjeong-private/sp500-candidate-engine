@@ -1,5 +1,21 @@
 # Agent Implementation Instructions — Hybrid Candidate Selection with RRF
 
+## 2026-10-28 현행 계약
+
+NY 실행일10월28일부터 정규 실행과 새 정보 cutoff는04:30 ET다
+(EDT08:30Z·KST17:30 / EST09:30Z·KST18:30). 이전05:30·기존 context/
+manifest·재시도·원천/결과·요청 및 전달 hash는 보존한다. 월요일은 직전 실제 거래일
+가격·월요일04:30 cutoff·직전 일요일 표시일을 사용하고 기존10월26일05:30은 유지한다.
+주간 학습 일정·범위는 바꾸지 않는다. 현행 주간은10월25일 적용한
+`weekly-v3-20d-ridge`, 활성 MEDIUM 모델은 Ridge schema-v3이며 아래10월23일
+LightGBM/v2 기록은 전환 전 상태다. 정규 LLM은 계속 DB-only event v2다.
+
+`data_complete`는 시간 gate이고 공급자 준비 보장이 아니다. DAILY SEC는 참조
+JSON만 갱신하며 일반 DAILY 뉴스 요청은 기존 D+1 NY00:00 상한이다.
+월요일 명시적 뉴스·range backfill만 해당 cutoff까지 요청한다. 실제 취득 범위와
+완료/SLA 한계는 [수집 설계](.github/modernize/assessment/engines/facts/ingestion-pipeline.md)를 따른다.
+“전체 문서” 변경은 루트 README와 관련 아키텍처·다이어그램을 포함해야 한다.
+
 ## 변경 기록과 구현 경계
 
 - **2026-10-23 현재 상태:** 독립 stage·event v2 한국어 평가·Fusion·설명/v2 API·회사명은
@@ -548,7 +564,7 @@ API 경로와 request/response 구조는 기존 router와 schema를 분석한 �
 
 ## 8. 일일 실행 및 장애 처리
 
-기존 05:30 ET 정기 실행과 Durable Functions 구조를 유지한다.
+현행04:30 ET 정기 실행과 Durable Functions 구조를 유지하며 이전05:30 실행 이력은 보존한다.
 
 권장 단계:
 

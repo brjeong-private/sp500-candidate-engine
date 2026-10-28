@@ -47,5 +47,8 @@ def publication_bound(value: object, cutoff_at: datetime) -> PublicationBound:
     if not isinstance(value, datetime):
         raise ValueError("LLM current-day publication requires a precise timestamp")
     if value >= effective:
-        raise ValueError("LLM current-day publication must be before the 05:30 New York cutoff")
+        raise ValueError(
+            "LLM current-day publication must be before the "
+            f"{effective.astimezone(NEW_YORK):%H:%M} New York cutoff"
+        )
     return PublicationBound(local_date, "TIMESTAMP", value.astimezone(UTC))

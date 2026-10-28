@@ -86,6 +86,7 @@ class HistoricalQlibExportService:
         start_date: date,
         end_date: date,
         decision_cutoff: datetime,
+        require_snapshot_available_by_cutoff: bool = False,
     ) -> HistoricalInputContext:
         if start_date > end_date:
             raise ValueError("start_date must be on or before end_date")
@@ -95,6 +96,7 @@ class HistoricalQlibExportService:
                 start_date=start_date,
                 end_date=end_date,
                 decision_cutoff=decision_cutoff,
+                require_snapshot_available_by_cutoff=require_snapshot_available_by_cutoff,
                 include_evidence=True,
             )
         return HistoricalInputContext(context_id, universe_id, cutoff_at)

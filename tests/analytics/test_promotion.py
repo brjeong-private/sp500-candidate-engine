@@ -170,8 +170,30 @@ def test_policy_version_resolution_preserves_v1_and_rejects_unknown_versions():
     ))
     assert legacy.performance_gates_enabled
     assert set(legacy.purposes) == {"SHORT_5D", "MEDIUM_20D"}
+    previous = load_weekly_retraining_policy(weekly_retraining_policy_path(
+        ROOT / "config" / "analytics", "weekly-v2-20d-performance-suspended",
+    ))
+    assert previous.challenger_model is None
+    assert not previous.performance_gates_enabled
+    current = _suspended_policy()
+    assert current.challenger_model == "ridge"
+    assert set(current.purposes) == {"MEDIUM_20D"}
     with pytest.raises(AnalyticsConfigError, match="Unsupported weekly policy"):
         weekly_retraining_policy_path(ROOT / "config" / "analytics", "weekly-unknown")
+
+
+@pytest.mark.parametrize("challenger_model", ["unknown", {}, False])
+def test_invalid_challenger_configuration_fails_closed(tmp_path, challenger_model):
+    from sp500_candidate_engine.analytics.config import AnalyticsConfigError
+
+    payload = yaml.safe_load(
+        (ROOT / "config" / "analytics" / "weekly_retraining_v3.yaml").read_text(encoding="utf-8")
+    )
+    payload["challenger_model"] = challenger_model
+    path = tmp_path / "policy.yaml"
+    path.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    with pytest.raises(AnalyticsConfigError, match="Unsupported weekly challenger"):
+        load_weekly_retraining_policy(path)
 
 
 @pytest.mark.parametrize("change", [

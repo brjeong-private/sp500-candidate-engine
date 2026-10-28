@@ -330,6 +330,12 @@ VLO처럼 **DB 미적재 단건 검증**을 요청한 실행은 위의 정상 DB
 
 ## 8. VLO를 예로 한 가상 흐름
 
+**시행일 구분:** 아래10월17일05:30은 과거 계약 예시다. NY 실행일2026-10-28부터
+새 일일 cutoff는04:30이며 기존 snapshot·manifest·context·재시도·hash는 변경하지 않는다.
+일반 DAILY 뉴스의 실제 요청 상한은 기존 NY00:00이고 SEC DAILY는 참조 JSON만
+갱신한다. cutoff와 자료가 실제 수집된 범위를 혼동하지 않는다.
+현행 범위는 [수집 설계](.github/modernize/assessment/engines/facts/ingestion-pipeline.md)를 따른다.
+
 다음은 저장 구조를 설명하기 위한 예시이며 실제 VLO의 실적·뉴스·점수를 주장하는 것은 아니다.
 10월 16일 데이터 분석의 cutoff가 **10월 17일 뉴욕 05:30**으로 고정됐다고 가정한다.
 

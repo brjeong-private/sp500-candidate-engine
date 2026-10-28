@@ -57,20 +57,24 @@ def test_prepare_training_export_materializes_cutoff_fixed_history(
 
 
 @pytest.mark.parametrize("artifact_failure", [False, True])
+@pytest.mark.parametrize(("policy_version", "family"), [
+    ("weekly-v2-20d-performance-suspended", "lightgbm"),
+    (DEFAULT_WEEKLY_POLICY_VERSION, "ridge"),
+])
 def test_suspended_policy_records_failed_metric_and_still_requires_artifact_validation(
-    monkeypatch, tmp_path, artifact_failure,
+    monkeypatch, tmp_path, artifact_failure, policy_version, family,
 ):
     run = WeeklyTrainingRun(
         weekly_run_id=uuid.uuid4(), iso_week="2026-W43",
         anchor_session=date(2026, 10, 23), model_purpose="MEDIUM_20D",
-        policy_version=DEFAULT_WEEKLY_POLICY_VERSION, input_manifest_id=uuid.uuid4(),
+        policy_version=policy_version, input_manifest_id=uuid.uuid4(),
         training_cutoff=datetime(2026, 10, 24, 9, 30, tzinfo=UTC),
         label_maturity_cutoff=date(2026, 10, 23), status="EVALUATED",
     )
     summary = SimpleNamespace(
-        model_version_id=uuid.uuid4(), selected_shadow_model="lightgbm",
+        model_version_id=uuid.uuid4(), selected_shadow_model=family,
         experiment_dir=tmp_path / "experiment",
-        metrics={"lightgbm": {
+        metrics={family: {
             "coverage": 1.0, "test_blocks": 16, "rank_ic_mean": 0.00045954353296819435,
             "fold_rank_ic_median": 0.019064504040206525,
             "net_top_10_return": 0.027974113745364553,
@@ -79,7 +83,7 @@ def test_suspended_policy_records_failed_metric_and_still_requires_artifact_vali
     )
     connection = MagicMock()
     connection.execute.return_value.fetchone.side_effect = [
-        {"model_name": "lightgbm", "version": "test"},
+        {"model_name": family, "version": "test"},
         {"model_version_id": summary.model_version_id},
     ]
     database = MagicMock()
@@ -107,6 +111,7 @@ def test_suspended_policy_records_failed_metric_and_still_requires_artifact_vali
         return
     evaluation = job._evaluate_and_finalize(run=run, summary=summary)
     assert evaluation.promoted
+    assert packager.call_args.kwargs["allow_ridge"] is (family == "ridge")
     repository.activate.assert_called_once()
     decision = next(
         call for call in connection.execute.call_args_list
@@ -116,3 +121,29 @@ def test_suspended_policy_records_failed_metric_and_still_requires_artifact_vali
     assert saved["absolute.rank_ic_mean"]["passed"] is False
     assert saved["absolute.rank_ic_mean"]["enforced"] is False
     assert saved["absolute.coverage"]["enforced"] is True
+
+
+def test_ridge_policy_rejects_lightgbm_before_packaging(monkeypatch, tmp_path):
+    run = SimpleNamespace(
+        weekly_run_id=uuid.uuid4(), model_purpose="MEDIUM_20D",
+        policy_version=DEFAULT_WEEKLY_POLICY_VERSION,
+    )
+    summary = SimpleNamespace(
+        model_version_id=uuid.uuid4(), selected_shadow_model="lightgbm",
+        metrics={"lightgbm": {}},
+    )
+    database = MagicMock()
+    connection = database.connect.return_value.__enter__.return_value
+    connection.execute.return_value.fetchone.return_value = {"model_name": "lightgbm"}
+    repository = MagicMock()
+    repository.get_active_assignment.return_value = None
+    monkeypatch.setattr(weekly_job, "WeeklyTrainingRepository", lambda _conn: repository)
+    packager = MagicMock()
+    monkeypatch.setattr(weekly_job, "package_model_artifact", packager)
+    job = weekly_job.WeeklyTrainingJob(
+        database, MagicMock(), repository_root=Path(__file__).parents[2],
+    )
+    with pytest.raises(RuntimeError, match="Challenger family"):
+        job._evaluate_and_finalize(run=run, summary=summary)
+    packager.assert_not_called()
+    repository.activate.assert_not_called()

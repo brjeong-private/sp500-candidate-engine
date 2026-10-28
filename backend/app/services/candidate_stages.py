@@ -24,7 +24,7 @@ from backend.app.schemas.candidate_stages import (
 )
 from sp500_candidate_engine.analytics.config import load_versioned_config
 from sp500_candidate_engine.analytics.source_repository import SourceRepository
-from sp500_candidate_engine.backfill import backfill_cutoff
+from sp500_candidate_engine.backfill import backfill_cutoff, monday_analysis_window
 from sp500_candidate_engine.config import Settings
 from sp500_candidate_engine.database import Database, _canonical_hash
 
@@ -72,7 +72,11 @@ class CandidateStageService:
         return self.execution
 
     def _context(self, payload: CandidateStageRequest) -> dict[str, object]:
-        if backfill_cutoff(payload.target_session) > datetime.now(UTC):
+        decision_cutoff = (
+            monday_analysis_window(payload.analysis_date)[1]
+            if payload.analysis_date is not None else backfill_cutoff(payload.target_session)
+        )
+        if decision_cutoff > datetime.now(UTC):
             raise ValueError("Candidate stage requires a completed decision cutoff")
         calendar = exchange_calendars.get_calendar("XNYS")
         if not calendar.is_session(str(payload.target_session)):
@@ -81,7 +85,7 @@ class CandidateStageService:
             source = SourceRepository(connection)
             source.validate_context_manifest(execution_context_id=payload.execution_context_id)
             context = source.read_context(execution_context_id=payload.execution_context_id)
-            if context["cutoff_at"] != backfill_cutoff(payload.target_session):
+            if context["cutoff_at"] != decision_cutoff:
                 raise ValueError("Context cutoff does not match the requested target session")
             manifest = connection.execute(
                 "SELECT manifest_hash FROM ops.input_manifest WHERE input_manifest_id=%s",
@@ -101,7 +105,7 @@ class CandidateStageService:
             "input_manifest_id": str(context["input_manifest_id"]),
             "manifest_hash": str(manifest["manifest_hash"]),
             "context_hash": str(context["context_hash"]),
-            "cutoff_at": backfill_cutoff(payload.target_session).isoformat(),
+            "cutoff_at": decision_cutoff.isoformat(),
             "knowledge_mode": str(context["knowledge_mode"]),
             "universe_version_id": next(iter(versions)),
         }
@@ -229,6 +233,8 @@ class CandidateStageService:
         if not _KEY.fullmatch(key):
             raise ValueError("Invalid Idempotency-Key")
         raw = payload.model_dump(mode="json")
+        if payload.analysis_date is None:
+            raw.pop("analysis_date")
         request_hash = _canonical_hash({"request": raw, "retry_of_run_id": retry_of})
         with self.database.connect() as connection, connection.transaction():
             from backend.app.services.pipeline_execution import ACCEPTANCE_LOCK

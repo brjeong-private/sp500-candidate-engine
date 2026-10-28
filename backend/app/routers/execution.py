@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
@@ -10,6 +10,7 @@ from backend.app.schemas.execution import (
     PipelineSessionEligibility,
 )
 from backend.app.services.pipeline_execution import PipelineConflict, PipelineExecutionService
+from sp500_candidate_engine.backfill import monday_analysis_window
 from sp500_candidate_engine.database import Database
 
 router = APIRouter(prefix="/api/v1", tags=["pipeline execution"])
@@ -38,6 +39,25 @@ def get_pipeline_session_eligibility(
         date=target_date,
         is_session=is_session,
         data_complete=data_complete,
+    )
+
+
+@router.get(
+    "/pipeline-runs/monday-eligibility",
+    response_model=PipelineSessionEligibility,
+    dependencies=[Depends(require_api_key)],
+)
+def get_monday_eligibility(
+    analysis_date: Annotated[date, Query(alias="date")],
+) -> PipelineSessionEligibility:
+    try:
+        price_session, cutoff = monday_analysis_window(analysis_date)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return PipelineSessionEligibility(
+        date=analysis_date, is_session=True,
+        data_complete=cutoff <= datetime.now(UTC),
+        price_session_date=price_session, cutoff_at=cutoff,
     )
 
 

@@ -9,6 +9,16 @@
 
 ## 1. 현행 점검과 구현 목표
 
+**2026-10-28 시점 전환:** 새 정규 context는 D+1 달력일 NY04:30,
+월요일 재분석은 월요일04:30을 사용한다. 이전 실행의05:30·context/manifest·
+요청/결과·prompt/cache identity와 재시도 기준은 보존한다.
+LLM의 legacy05:30 상한은 `llm_cutoff`에서 더 이른 명시 context04:30으로 제한된다.
+당일04:29:59는 허용할 수 있지만04:30 정각/이후와 시각 없는 당일 자료는 거부한다.
+신규 선택적 검색 지시문에도 실제 cutoff를 넣고 과거 지시문은 그대로 재현한다.
+DB-only event v2·rubric·시도 제한을 변경하거나 검색을 자동 활성화하지 않는다.
+가격일·월요일 일요일 표시일·실제 뉴스/SEC 취득 범위는
+[수집 설계](./ingestion-pipeline.md)를 따른다. 허용 상한과 실제 취득 완료를 구분한다.
+
 독립 stage 수락 API·상태·retry ID와 기존 CLI는 구현돼 있다.
 기존 v1/v2와 일일 DAG는 보존하고 검색 보강은 별도 v4 policy/schema로 선택한다.
 같은 rubric·Top20·RRF를 유지하지만 승인된 새 사실이 점수/선정을 바꿀 수 있으므로
@@ -71,10 +81,10 @@ Qlib export·Alpha158·LightGBM artifact·Quant 성공을 필요로 하지 않�
 - v1 전체 universe·가격 context·2단계 재정렬은 보존하고 v2로 위장하지 않는다.
 - 결과는 llm_ranking_run_id·selection_run_id·후보 수·failure code를 반환한다.
   `/api/v1/llm-preselections` 조회 의미는 유지한다.
-- 최신 거래일 D의 정규 실행·해당 복구 cutoff는 D+1 달력일 NY 05:30이며
+- 최신 거래일 D의 새 정규 cutoff는 D+1 달력일 NY04:30(전환 전05:30)이며
   재시도는 원래 context/cutoff를 유지한다. 명시적 역사 backfill은 원래 versioned 계약을 유지한다.
   `llm-cutoff-v2-ny-day`는 공개/원문 버전의 NY 날짜를 판정하고 당일은 timezone-aware
-  시각이 05:30 **미만**이어야 한다. 더 이른 명시 cutoff도 지킨다.
+  시각이 해당 고정 cutoff **미만**이어야 한다. 더 이른 명시 cutoff도 지킨다.
 - Quant와 같은 manifest-bound selector로 eligible universe를 고른다. 공개·적용·원천
   가용 시각과 replay의 fetched cutoff를 모두 검사하므로 as-of 날짜만 보고 최신 명단을 고르지 않는다.
 
@@ -173,7 +183,7 @@ Foundry project endpoint와 승인된 Bing connection을 사용한다.
 Bing의 발견일 제한은 공개일/원문 version 검증을 대체하지 않는다.
 
 LLM만 전일 이전 공개/버전 자료는 **일자 정밀도**로 허용한다.
-당일 날짜만 있거나 05:30 정각/이후이면 사용하지 않는다. DST와 source timezone을
+당일 날짜만 있거나 고정 cutoff 정각/이후이면 사용하지 않는다. DST와 source timezone을
 `America/New_York`로 변환하며 수집·정량의 시간 하네스에는 이 예외를 적용하지 않는다.
 metadata의 시각은 실제 source 선언값으로 보존하고 DAY bound는 실제 생성 시각과 구분한다.
 
@@ -198,7 +208,7 @@ LLM은 DB에 직접 연결하지 않는다. 서버의 SEC 추가 다운로드·H
 검색 결과 전체를 검사하고 승인된 문단만 새 평가 대화에 전달한다. 평가 모델은 검색 도구나
 검색 대화·reasoning·previous_response_id를 받지 않는다.
 초기 source gate(`web_search` v4)는 고정 공시 원문 버전만 승인한다. 기간 검색(Bing, v5)은
-Python이 인용 URL·페이지에서 읽은 게시일/시각으로 승인한다(전일 이전 일자, 당일 05:30 이전 시각).
+Python이 인용 URL·페이지에서 읽은 게시일/시각으로 승인한다(전일 이전 일자, 당일 고정 cutoff 이전 시각).
 날짜·시각을 읽지 못한 출처와 본문 미확보 결과는 보강 성공이 아니다.
 
 ## 9. v4 검색 정책·인용·저장 계약

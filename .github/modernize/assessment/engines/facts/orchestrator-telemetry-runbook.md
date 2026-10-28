@@ -1,6 +1,13 @@
 # Orchestrator telemetry KQL runbook
 
-Updated: 2026-10-23
+Updated: 2026-10-28
+
+From NY execution date 2026-10-28, daily/Monday start and new information cutoffs
+are 04:30 ET (08:30Z in EDT, 09:30Z in EST); earlier 05:30 histories and retry
+contexts remain unchanged. Observe the first scheduled run separately from deployment
+verification. The 05:30 tick must not start a second daily instance. Weekly schedules
+and query contracts below are unchanged; `data_complete` is only a calendar/time gate,
+not proof that providers or the downstream report pipeline are ready.
 
 The Function App writes one JSON object per pipeline trace. The emitter allowlists only
 correlation and lifecycle fields; secrets, raw payloads, report bodies, resource IDs, and

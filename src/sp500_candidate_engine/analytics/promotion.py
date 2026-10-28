@@ -13,10 +13,11 @@ from sp500_candidate_engine.analytics.config import (
 )
 
 MODEL_PURPOSES = frozenset({"SHORT_5D", "MEDIUM_20D"})
-DEFAULT_WEEKLY_POLICY_VERSION = "weekly-v2-20d-performance-suspended"
+DEFAULT_WEEKLY_POLICY_VERSION = "weekly-v3-20d-ridge"
 WEEKLY_POLICY_FILES = {
     "weekly-v1": "weekly_retraining_v1.yaml",
-    DEFAULT_WEEKLY_POLICY_VERSION: "weekly_retraining_v2.yaml",
+    "weekly-v2-20d-performance-suspended": "weekly_retraining_v2.yaml",
+    DEFAULT_WEEKLY_POLICY_VERSION: "weekly_retraining_v3.yaml",
 }
 PERFORMANCE_METRICS = frozenset({
     "rank_ic_mean", "fold_rank_ic_median", "net_top_10_return", "max_drawdown_top_10",
@@ -46,6 +47,7 @@ class WeeklyRetrainingPolicy:
     purposes: Mapping[str, PurposePromotionPolicy]
     performance_gates_enabled: bool = True
     suspension_reason: str | None = None
+    challenger_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,12 @@ def load_weekly_retraining_policy(path: Path) -> WeeklyRetrainingPolicy:
         raise AnalyticsConfigError(
             "promotion.purposes must contain supported model purposes"
         )
+    challenger_model = config.payload.get("challenger_model")
+    if challenger_model is not None and (
+        challenger_model not in ("lightgbm", "ridge")
+        or (challenger_model == "ridge" and set(purposes) != {"MEDIUM_20D"})
+    ):
+        raise AnalyticsConfigError("Unsupported weekly challenger model/purpose")
     performance_enabled = promotion.get("performance_gates_enabled", True)
     if not isinstance(performance_enabled, bool):
         raise AnalyticsConfigError("promotion.performance_gates_enabled must be boolean")
@@ -170,6 +178,7 @@ def load_weekly_retraining_policy(path: Path) -> WeeklyRetrainingPolicy:
         purposes=MappingProxyType(parsed),
         performance_gates_enabled=performance_enabled,
         suspension_reason=suspension_reason,
+        challenger_model=challenger_model,
     )
 
 

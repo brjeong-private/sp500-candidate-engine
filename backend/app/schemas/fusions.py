@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from datetime import date
+from datetime import date, timedelta
 from fractions import Fraction
 from typing import Literal, Self
 from uuid import UUID
@@ -54,6 +54,7 @@ class FusionRun(ReadModel):
     quant_selection_run_id: UUID | None
     llm_preselection_run_id: UUID | None
     price_session_date: date
+    analysis_date: date | None = None
     cutoff_at: datetime
     generated_at: datetime
     model_purpose: Literal["MEDIUM_20D"]
@@ -74,6 +75,16 @@ class FusionRun(ReadModel):
 
     @model_validator(mode="after")
     def validate_result(self) -> Self:
+        if self.analysis_date is None:
+            self.analysis_date = self.price_session_date
+        if self.analysis_date != self.price_session_date:
+            from sp500_candidate_engine.backfill import monday_analysis_window
+
+            if self.analysis_date.weekday() != 6:
+                raise ValueError("Weekend Fusion display date must be a Sunday")
+            price_session, cutoff = monday_analysis_window(self.analysis_date + timedelta(days=1))
+            if price_session != self.price_session_date or cutoff != self.cutoff_at:
+                raise ValueError("Fusion Sunday display date does not match its Monday context")
         candidates = self.candidates
         if (
             len(candidates) != self.selected_count

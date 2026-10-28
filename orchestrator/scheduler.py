@@ -7,16 +7,36 @@ from zoneinfo import ZoneInfo
 
 NEW_YORK = ZoneInfo("America/New_York")
 MODEL_PURPOSES = frozenset({"SHORT_5D", "MEDIUM_20D"})
+EARLY_DAILY_CUTOFF_FROM = date(2026, 10, 28)
+
+
+def scheduled_information_cutoff(execution_date: date) -> datetime:
+    hour = 4 if execution_date >= EARLY_DAILY_CUTOFF_FROM else 5
+    return datetime(
+        execution_date.year, execution_date.month, execution_date.day, hour, 30,
+        tzinfo=NEW_YORK,
+    ).astimezone(UTC)
 
 
 def scheduled_analysis_date(now_utc: datetime) -> date | None:
-    """뉴욕 현지 시각 05:30에만 직전 달력 날짜를 반환한다."""
+    """시행일별 뉴욕 실행 시각에만 직전 달력 날짜를 반환한다."""
     if now_utc.tzinfo is None:
         now_utc = now_utc.replace(tzinfo=UTC)
     local = now_utc.astimezone(NEW_YORK)
-    if (local.hour, local.minute) != (5, 30):
+    gate = scheduled_information_cutoff(local.date()).astimezone(NEW_YORK)
+    if (local.hour, local.minute) != (gate.hour, gate.minute):
         return None
     return local.date() - timedelta(days=1)
+
+
+def scheduled_monday_analysis_date(now_utc: datetime) -> date | None:
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=UTC)
+    local = now_utc.astimezone(NEW_YORK)
+    gate = scheduled_information_cutoff(local.date()).astimezone(NEW_YORK)
+    if local.weekday() == 0 and (local.hour, local.minute) == (gate.hour, gate.minute):
+        return local.date()
+    return None
 
 
 def validate_target_date(value: object, *, today: date | None = None) -> date:
@@ -44,6 +64,12 @@ def orchestration_instance_id(analysis_date: date, model_purpose: str) -> str:
     """날짜와 모델 목적 조합별 결정적 Durable 인스턴스 ID를 반환한다."""
     validated_purpose = validate_model_purpose(model_purpose)
     return f"candidate-daily-{analysis_date.isoformat()}-{validated_purpose.lower()}"
+
+
+def monday_orchestration_instance_id(analysis_date: date) -> str:
+    if analysis_date.weekday() != 0:
+        raise ValueError("Monday reanalysis requires a Monday")
+    return f"candidate-monday-refresh-{analysis_date.isoformat()}-medium_20d"
 
 
 def parent_orchestration_instance_id(analysis_date: date) -> str:

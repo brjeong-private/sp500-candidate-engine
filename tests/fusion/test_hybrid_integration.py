@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import sys
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -146,6 +146,118 @@ def test_company_name_is_read_only_and_does_not_change_handoff_identity(monkeypa
     stored["candidates"][0]["company_name"] = "A Different Display Name"
     assert repository.handoff(RUN) == before
     assert repository.get_run(RUN).payload_hash == stored["payload_hash"]
+
+
+def test_sunday_display_date_is_separate_and_preserves_v1_handoff(monkeypatch):
+    stored = row()
+    stored.update(
+        price_session_date=date(2026, 10, 23),
+        cutoff_at=datetime(2026, 10, 26, 9, 30, tzinfo=UTC),
+    )
+    monkeypatch.setattr(FusionReadRepository, "fetch", lambda *args: [copy.deepcopy(stored)])
+    repository = FusionReadRepository(MagicMock())
+    original = repository.handoff(RUN)
+    stored["analysis_date"] = date(2026, 10, 25)
+    result = repository.get_run(RUN)
+    assert result.analysis_date == date(2026, 10, 25)
+    assert result.price_session_date == date(2026, 10, 23)
+    assert result.cutoff_at == datetime(2026, 10, 26, 9, 30, tzinfo=UTC)
+    assert repository.handoff(RUN) == original
+    stored["cutoff_at"] = datetime(2026, 10, 25, 9, 30, tzinfo=UTC)
+    with pytest.raises(ValueError):
+        repository.get_run(RUN)
+
+
+@pytest.mark.parametrize(("sunday", "price_session", "cutoff"), [
+    (date(2026, 10, 25), date(2026, 10, 23), datetime(2026, 10, 26, 9, 30, tzinfo=UTC)),
+    (date(2026, 11, 1), date(2026, 10, 30), datetime(2026, 11, 2, 9, 30, tzinfo=UTC)),
+    (date(2026, 3, 8), date(2026, 3, 6), datetime(2026, 3, 9, 9, 30, tzinfo=UTC)),
+    (date(2026, 4, 5), date(2026, 4, 2), datetime(2026, 4, 6, 9, 30, tzinfo=UTC)),
+    (date(2026, 5, 24), date(2026, 5, 22), datetime(2026, 5, 25, 9, 30, tzinfo=UTC)),
+])
+def test_sunday_display_preserves_monday_cutoff_dst_and_exchange_holidays(
+    sunday, price_session, cutoff,
+):
+    stored = row()
+    stored.update(
+        analysis_date=sunday, price_session_date=price_session, cutoff_at=cutoff,
+        generated_at=cutoff + timedelta(minutes=1), created_at=cutoff + timedelta(minutes=1),
+    )
+    result = FusionRun.model_validate(stored)
+    assert result.analysis_date == sunday
+    assert result.price_session_date == price_session
+    assert result.cutoff_at == cutoff
+
+
+@pytest.mark.parametrize("invalid", [
+    date(2026, 10, 24), date(2026, 10, 26), date(2026, 10, 27), date(2026, 11, 1),
+])
+def test_weekend_display_rejects_non_sunday_and_wrong_week(invalid):
+    stored = row()
+    stored.update(
+        analysis_date=invalid, price_session_date=date(2026, 10, 23),
+        cutoff_at=datetime(2026, 10, 26, 9, 30, tzinfo=UTC),
+    )
+    with pytest.raises(ValueError):
+        FusionRun.model_validate(stored)
+
+
+def test_analysis_date_listing_is_explicit_and_keeps_legacy_cursor_contract(monkeypatch):
+    calls = []
+
+    def fetch(_self, sql, parameters):
+        calls.append((sql, parameters))
+        return []
+
+    monkeypatch.setattr(FusionReadRepository, "fetch", fetch)
+    repository = FusionReadRepository(MagicMock())
+    repository.list_runs(exact_date=DAY)
+    assert "(r.price_session_date) BETWEEN" in calls[-1][0]
+    repository.list_runs(exact_date=DAY, date_basis="ANALYSIS")
+    sql, parameters = calls[-1]
+    assert "stage.request_payload ->> 'analysis_date'" in sql
+    assert "stage.result ->> 'fusion_run_id' = r.fusion_run_id::text" in sql
+    assert "execution_result,fusion_run,fusion_run_id" in sql
+    assert "SELECT DISTINCT dates.analysis_date - 1" in sql
+    assert "PARTITION BY" in sql
+    assert parameters == [None, DAY, DAY, 101]
+    with pytest.raises(HTTPException):
+        repository.list_runs(date_basis="INVALID")
+
+
+def test_sunday_display_cursor_does_not_skip_the_preserved_friday_group(monkeypatch):
+    anchor = datetime(2026, 10, 28, tzinfo=UTC)
+    ordinary, weekend, friday = row(), row(), row()
+    for stored, identifier, analysis, price, cutoff in [
+        (ordinary, UUID(int=2001), date(2026, 10, 26), date(2026, 10, 26),
+         datetime(2026, 10, 27, 9, 30, tzinfo=UTC)),
+        (weekend, RUN, date(2026, 10, 25), date(2026, 10, 23),
+         datetime(2026, 10, 26, 9, 30, tzinfo=UTC)),
+        (friday, UUID(int=2002), date(2026, 10, 23), date(2026, 10, 23),
+         datetime(2026, 10, 24, 9, 30, tzinfo=UTC)),
+    ]:
+        stored.update(
+            fusion_run_id=identifier, analysis_date=analysis, price_session_date=price,
+            cutoff_at=cutoff, generated_at=cutoff + timedelta(minutes=1),
+            created_at=cutoff + timedelta(minutes=1), _anchor=anchor,
+        )
+    calls = []
+
+    def fetch(_self, sql, parameters):
+        calls.append((sql, parameters))
+        return copy.deepcopy([ordinary, weekend, friday] if len(calls) == 1 else [friday])
+
+    monkeypatch.setattr(FusionReadRepository, "fetch", fetch)
+    repository = FusionReadRepository(MagicMock())
+    first = repository.list_runs(date_basis="ANALYSIS", limit=2)
+    assert [item.analysis_date for item in first.items] == [
+        date(2026, 10, 26), date(2026, 10, 25),
+    ]
+    assert first.next_cursor is not None
+    second = repository.list_runs(date_basis="ANALYSIS", limit=2, cursor=first.next_cursor)
+    assert calls[-1][1] == [anchor, date(2026, 10, 25), RUN, 3]
+    assert [item.fusion_run_id for item in second.items] == [UUID(int=2002)]
+    assert second.next_cursor is None
 
 
 def test_api_routes_serve_stored_run_and_reject_short_fusion(monkeypatch):

@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from azure.durable_functions.models.DurableOrchestrationStatus import DurableOrchestrationStatus
+
 ORCHESTRATOR_ROOT = Path(__file__).resolve().parents[2] / "orchestrator"
 sys.path.insert(0, str(ORCHESTRATOR_ROOT))
 
@@ -234,21 +236,27 @@ def test_weekly_ids_and_new_york_weekend_gate_are_deterministic():
 
 
 class TimerClient:
-    def __init__(self):
+    def __init__(self, status=None):
         self.started = []
+        self.status = status
 
     async def get_status(self, _instance_id):
-        return None
+        return self.status
 
     async def start_new(self, name, instance_id, payload):
         self.started.append((name, instance_id, payload))
 
 
-def test_hourly_weekend_gate_starts_weekly_parent(monkeypatch):
+@pytest.mark.parametrize("status", [
+    None,
+    DurableOrchestrationStatus.from_json(""),
+], ids=["none", "sdk-missing-instance"])
+def test_hourly_weekend_gate_starts_weekly_parent(monkeypatch, status):
     monkeypatch.setattr(function_app, "scheduled_weekly_iso_week", lambda _now: "2026-W42")
     monkeypatch.setattr(function_app, "scheduled_analysis_date", lambda _now: None)
-    client = TimerClient()
+    client = TimerClient(status)
     asyncio.run(function_app._hourly_timer(client))
+    assert len(client.started) == 1
     assert client.started[0][0:2] == (
         "weekly_parent_orchestrator",
         "candidate-weekly-2026-W42",
@@ -259,16 +267,22 @@ def test_hourly_weekend_gate_starts_weekly_parent(monkeypatch):
     "Completed", "Failed", "Terminated", "Canceled",
     "Running", "Pending", "Suspended", "ContinuedAsNew",
 ])
-@pytest.mark.parametrize("as_dict", [False, True])
+@pytest.mark.parametrize("representation", ["dict", "object", "sdk"])
 def test_hourly_weekend_gate_does_not_restart_existing_weekly_parent(
-    monkeypatch, runtime_status, as_dict,
+    monkeypatch, runtime_status, representation,
 ):
     monkeypatch.setattr(function_app, "scheduled_weekly_iso_week", lambda _now: "2026-W42")
     monkeypatch.setattr(function_app, "scheduled_analysis_date", lambda _now: None)
     client = TimerClient()
 
     async def existing(_instance_id):
-        if as_dict:
+        if representation == "sdk":
+            return DurableOrchestrationStatus.from_json({
+                "instanceId": _instance_id,
+                "createdTime": "2026-10-17T12:00:00Z",
+                "runtimeStatus": runtime_status,
+            })
+        if representation == "dict":
             return {"runtimeStatus": runtime_status}
         return SimpleNamespace(runtime_status=runtime_status)
 
@@ -276,6 +290,13 @@ def test_hourly_weekend_gate_does_not_restart_existing_weekly_parent(
     asyncio.run(function_app._hourly_timer(client))
 
     assert client.started == []
+
+
+@pytest.mark.parametrize("status", [
+    {}, {"runtimeStatus": None}, SimpleNamespace(runtime_status=None), False, 0, "",
+])
+def test_weekly_gate_does_not_treat_unknown_status_as_missing(status):
+    assert function_app._should_start_weekly_instance(status) is False
 
 
 @pytest.mark.parametrize(("runtime_status", "output", "should_start"), [
@@ -289,16 +310,23 @@ def test_hourly_weekend_gate_does_not_restart_existing_weekly_parent(
     ("Running", {"state": "SKIPPED", "reason": "NO_COMPLETE_MANIFEST"}, False),
     ("Failed", {"state": "SKIPPED", "reason": "NO_COMPLETE_MANIFEST"}, False),
 ])
-@pytest.mark.parametrize("as_dict", [False, True])
+@pytest.mark.parametrize("representation", ["dict", "object", "sdk"])
 def test_weekly_timer_retries_only_when_training_inputs_were_not_ready(
-    monkeypatch, runtime_status, output, should_start, as_dict,
+    monkeypatch, runtime_status, output, should_start, representation,
 ):
     monkeypatch.setattr(function_app, "scheduled_weekly_iso_week", lambda _now: "2026-W42")
     monkeypatch.setattr(function_app, "scheduled_analysis_date", lambda _now: None)
     client = TimerClient()
 
     async def existing(_instance_id):
-        if as_dict:
+        if representation == "sdk":
+            return DurableOrchestrationStatus.from_json({
+                "instanceId": _instance_id,
+                "createdTime": "2026-10-17T12:00:00Z",
+                "runtimeStatus": runtime_status,
+                "output": output,
+            })
+        if representation == "dict":
             return {"runtime_status": runtime_status, "output": output}
         return SimpleNamespace(runtime_status=runtime_status, output=output)
 

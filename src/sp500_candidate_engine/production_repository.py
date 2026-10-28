@@ -71,6 +71,7 @@ class ProductionRepository:
         sec: SecReferenceCollection,
         alpha: AlphaEarningsCollection,
         raw_objects: dict[str, RawObject],
+        decision_cutoff: datetime | None = None,
     ) -> ProductionPersistedRun:
         run_key = _run_config_hash(config_hash, run_spec.knowledge_mode)
         with self.database.connect() as connection, connection.transaction():
@@ -115,6 +116,7 @@ class ProductionRepository:
                 alpha,
                 source_ids,
                 raw_objects,
+                decision_cutoff=decision_cutoff,
             )
             universe_version_id, instrument_ids = Database._persist_universe(
                 connection,
@@ -345,7 +347,23 @@ class ProductionRepository:
         alpha: AlphaEarningsCollection,
         source_ids: dict[str, int],
         raw_objects: dict[str, RawObject],
+        decision_cutoff: datetime | None = None,
     ) -> dict[str, uuid.UUID]:
+        news_available_at = massive.observed_at
+        news_availability_basis = "OBSERVED_AT"
+        if decision_cutoff is not None:
+            if (
+                decision_cutoff.utcoffset() is None
+                or decision_cutoff > run_spec.cutoff_at
+                or run_spec.knowledge_mode is not KnowledgeMode.HISTORICAL_RECONSTRUCTION
+            ):
+                raise ValueError("News decision cutoff requires a bounded reconstruction run")
+            news_available_at = max(
+                (item.published_at for item in massive.news), default=decision_cutoff
+            )
+            if news_available_at > decision_cutoff:
+                raise ValueError("News publication exceeds decision cutoff")
+            news_availability_basis = "PROVIDER_PUBLICATION_TIMESTAMP_RECONSTRUCTION"
         specs = {
             "sp500_universe": (
                 source_ids["universe"],
@@ -379,8 +397,8 @@ class ProductionRepository:
                 source_ids["massive"],
                 run_spec.cutoff_at,
                 massive.observed_at,
-                massive.observed_at,
-                "OBSERVED_AT",
+                news_available_at,
+                news_availability_basis,
             ),
             "sec_company_tickers": (
                 source_ids["sec"],

@@ -1,6 +1,21 @@
 # 프로젝트 전체 아키텍처
 
-갱신일: 2026-10-23
+갱신일: 2026-10-28
+
+## 현행 일정·데이터 경계 — 2026-10-28
+
+NY 실행일10월28일부터 일일 실행과 새 정보 cutoff는04:30 ET다
+(EDT08:30Z·KST17:30 / EST09:30Z·KST18:30). 그 이전05:30·기존 context/
+manifest·재시도·요청/전달 hash는 보존한다. 월요일은 직전 실제 거래일 가격·월요일
+04:30 cutoff·직전 일요일 표시일이며 기존10월26일05:30은 그대로다.
+주간 학습 gate·범위는 바꾸지 않는다. 현행 MEDIUM serving은10월25일 승격한
+Ridge schema-v3이며 아래 날짜별 LightGBM 기록은 전환 전 기준선이다.
+
+`data_complete`는 시간 gate이지 공급자 준비 보장이 아니다. DAILY SEC는 참조
+JSON만 갱신하고 bulk filings/facts는 별도 경로다. 일반 DAILY 뉴스 상한은 기존
+D+1 NY00:00, 월요일 명시적 뉴스·range backfill은 해당 cutoff다.
+04:30 제공 SLA·전체 분석 완료 시각은 보장하지 않는다.
+상세 시점·quota·관측 한계는 [수집 설계](./ingestion-pipeline.md)를 따른다.
 
 ## 독립 후보 파이프라인 구조 (2026-10-17)
 
@@ -97,7 +112,7 @@ manifest/hash를 명시적으로 고정한다. assignment 부재가 모델 부�
 위 LightGBM을 확인한다. schema-v3 Ridge·주말 challenger는 별도 연구/SHADOW이며
 모델 weight가 교체됐거나 새 CHAMPION이 승격됐다는 의미가 아니다.
 
-최신 거래일 D의 cutoff는 D+1 달력일 NY 05:30이며 복구도 원래 context/cutoff를 쓴다.
+최신 거래일 D의 cutoff는 D+1 달력일 NY04:30(전환 전05:30)이며 복구도 원래 context/cutoff를 쓴다.
 이는 명시적 과거 backfill의 기존 계약을 바꾸지 않는다. Quant와 LLM은 manifest 안에서
 공개·적용·원천 가용 시각을 모두 통과한 동일 universe version을 선택한다.
 
@@ -121,7 +136,7 @@ ACK는 외부 접수이며 외부 보고서20개 완료를 의미하지 않는�
 
 ## 설계 전제
 
-- 05:30 ET timer는 날짜별 MEDIUM_20D 단일 실행을 시작하고, 별도 resource guardian은 15분마다
+- 04:30 ET timer는 날짜별 MEDIUM_20D 단일 실행을 시작하고, 별도 resource guardian은 15분마다
   readiness와 승인된 제한 복구를 수행한다.
 - gate는 직전 달력 날짜를 대상일로 삼고 비거래일이면 skip한다. 이 timer가 비거래일
   reference·event refresh나 직전 거래일 후보 재생성을 암묵 실행하지 않는다.
@@ -150,7 +165,7 @@ ACK는 외부 접수이며 외부 보고서20개 완료를 의미하지 않는�
 ```mermaid
 flowchart LR
     subgraph CandidateScope["PROJECT SCOPE · candidate_engine"]
-        subgraph Daily["Daily Orchestration · 05:30 ET"]
+        subgraph Daily["Daily Orchestration · 04:30 ET from 2026-10-28"]
             subgraph Inputs["S&P 500 Universe and Source Data"]
                 Reference["Wikipedia and SEC<br/>S&P 500 · GICS · CIK · ticker · exchange"]
                 Massive["Massive<br/>OHLCV · VWAP · SPY · actions · news"]
@@ -223,9 +238,9 @@ flowchart LR
     CandidateApi -.->|"flagged full Top20 envelope · exact ACK"| Portal
 ```
 
-### 05:30 ET 실행 계약
+### 04:30 ET 실행 계약
 
-1. Functions timer는 UTC 매시 30분 실행되지만 뉴욕 현지 시각이 정확히 05:30일
+1. Functions timer는 UTC 매시 30분 실행되지만 뉴욕 현지 시각이 정확히04:30일
    때만 `candidate-daily-YYYY-MM-DD-medium_20d` 단일 실행을 시작한다. DST는
    `America/New_York` 변환으로 처리한다.
 2. 대상은 직전 달력 날짜이며 Candidate의 XNYS session API에서 거래일을 확인한다.
@@ -271,7 +286,7 @@ Durable Task Scheduler는 사용하지 않는다. API key와 email 주소 값은
 
 ```mermaid
 flowchart LR
-    Timer["UTC 매시 30분 timer"] --> Gate["05:30 ET gate"]
+    Timer["UTC 매시 30분 timer"] --> Gate["04:30 ET gate · dated cutoff"]
     Gate --> Medium["MEDIUM_20D<br/>candidate-daily-date-medium_20d"]
     Existing["기존 모델 selection 확인"]
     Medium --> Existing
@@ -306,7 +321,7 @@ Candidate 단계의 `PARTIAL_SUCCESS`는 terminal이지만 다음 단계로 진�
 ```mermaid
 flowchart TD
     subgraph Trigger["Daily Trigger"]
-        Scheduler["05:30 ET Daily Scheduler"]
+        Scheduler["04:30 ET Daily Scheduler"]
         SessionResolver["Resolve Last Completed US Session"]
         Preflight["Config Key Quota and Checkpoint Preflight"]
     end

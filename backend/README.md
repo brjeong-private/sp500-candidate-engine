@@ -4,6 +4,77 @@ FastAPI exposes the existing Candidate Engine PostgreSQL data and collection
 workflows. It does not execute TradingAgents, place trades, or produce investment
 recommendations.
 
+As of 2026-10-25, new weekly requests use `weekly-v3-20d-ridge` for MEDIUM_20D only.
+W43 promoted Ridge `9017d8a4-ed73-5031-a05d-36d899e6330c` and passed activation smoke.
+Serving supports schema-v3 numeric Ridge alongside legacy schema-v2 LightGBM; new DAILY
+runs pin the active assignment, while existing bindings and historical candidates stay unchanged.
+Performance-threshold suspension and coverage, finite-metric, artifact, CAS, smoke, and rollback
+checks remain in force. See [MODEL_CHANGELOG.md](../MODEL_CHANGELOG.md) for verified lineage.
+
+## Dated 04:30 cutoff transition — 2026-10-28
+
+From New York execution date 2026-10-28, the daily timer and new information cutoff
+are **04:30 America/New_York**. Earlier execution dates remain 05:30.
+Session 2026-10-27 therefore uses 2026-10-28T08:30Z (KST17:30); winter 04:30 is
+09:30Z (KST18:30). `backfill_cutoff` and Monday eligibility share the dated rule.
+Monday 2026-11-02 uses 09:30Z, Friday 2026-10-30 prices and Sunday 2026-11-01 display.
+Existing contexts, retries, request hashes, results, histories and v1 handoffs are not rewritten.
+Weekly training schedules and labels are unchanged.
+
+`data_complete` is the calendar/time gate, not provider readiness. Collection quality
+checks still validate actual bars and coverage. DAILY SEC acquisition refreshes reference
+JSON, not bulk filings/facts. Ordinary DAILY news still ends at D+1 NY00:00; explicit
+Monday news and range backfills use the dated cutoff. A cutoff is an admission ceiling,
+not a completeness/freshness guarantee. Historical examples below retain their original times.
+
+## Monday weekend-information reanalysis
+
+Fusion read responses expose a separate `analysis_date` from the recorded successful
+stage or DAILY lineage. For Monday weekend reanalysis, this display date is the preceding
+Sunday: the 2026-10-26 Monday context displays as 2026-10-25 while retaining Friday
+2026-10-23 prices and the 2026-10-26 09:30Z information cutoff. This is a display label,
+not a Sunday information cutoff or an as-of-Sunday prediction.
+Legacy and ordinary daily runs keep their price session as the analysis date.
+Lists opt into analysis-date filtering and grouping with `date_basis=ANALYSIS`.
+The Sunday weekend group and the following ordinary Monday-price group remain separate.
+The default `PRICE_SESSION` filters and existing cursors retain their original meaning.
+The immutable `fusion-top20-v1` handoff, its payload hash and source/cutoff identities
+are unchanged; consumers resolve the display date from the same Fusion read response.
+Recorded stage/DAILY request dates, hashes and Monday Durable identities stay unchanged.
+Existing consumer daily-analysis dates must be repaired to the Sunday display date
+without changing child job price dates, report identities or receipt hashes.
+
+The approved `monday-refresh-v1` DAILY request keeps `date` as the last XNYS session
+before Monday and adds `analysis_date` as Monday; MEDIUM_20D Fusion is required.
+`GET /api/v1/pipeline-runs/monday-eligibility?date=2026-10-26` returns the calendar-derived
+price session and that execution date's fixed New York cutoff (05:30 for this historical
+example; 04:30 from 2026-10-28). The POST payload is:
+
+```json
+{"mode":"DAILY","date":"2026-10-23","analysis_date":"2026-10-26","with_candidates":true,"model_purpose":"MEDIUM_20D"}
+```
+
+Prices/Alpha158 end on Friday (or the last actual session when Friday is closed);
+news collection continues through the Monday cutoff, excluding the cutoff instant.
+Quant, LLM, and Fusion share a new immutable context, and Friday results/cutoffs are not
+overwritten or reused as Monday completion. Results retain Friday `price_session_date`;
+the process API additionally exposes `analysis_date`, `decision_cutoff`, and `analysis_mode`.
+Collection identity includes this cutoff so historical Friday ingestion is not overwritten.
+The ingestion cutoff records actual acquisition completion, not the analysis cutoff.
+Monday context preparation requires an entirely cutoff-eligible price manifest and filters
+evidence snapshots by availability. Newly observed reference/calendar/action snapshots stay
+at their true observation times and are excluded when too late; only news publication
+timestamps support reconstructed news admission, with later corrections still excluded.
+Late acquisition is historical reconstruction, not operational replay. Publication/revision
+and manifest fences still apply; a current changed article is not silently backdated.
+The model must have been created and activated by Monday's cutoff, and its training export
+must end no later than the price session. Only this explicit Monday mode permits equality;
+ordinary inference still requires training export end strictly before its target session.
+Independent LLM/Fusion recovery accepts the same explicit Monday `analysis_date` alongside
+`target_session` and the existing immutable context. It requires the exact Monday cutoff;
+omitting this field retains the original next-calendar-day cutoff and idempotency hashes.
+This recovery never recollects prices or reruns Quant; independent Quant keeps its legacy contract.
+
 ## Local development
 
 Use Python 3.11 for the Qlib analytics dependency:
@@ -158,7 +229,8 @@ Quant export and LLM now share the manifest-bound eligible-universe selector, ch
 as-of date, announcement/effective/source availability and replay fetch cutoff. Prepared-export
 mismatches fail explicitly; successful Quant reuse also requires the selected universe version.
 For latest-session daily execution and its recovery, D uses the next **calendar** day's
-NY 05:30 cutoff (DST-aware). Retries keep the original context/cutoff; explicit historical
+NY cutoff (04:30 from execution date 2026-10-28, previously 05:30; DST-aware).
+Retries keep the original context/cutoff; explicit historical
 backfills retain their existing versioned contracts.
 
 Fusion explanation projection groups valid citations by
@@ -173,7 +245,8 @@ reusing successful collection/Quant20/LLM20. New Fusion
 Original partial/failed history remains immutable. ACK means external acceptance, not report completion.
 
 LLM publication/version checks use NY calendar dates: prior days need no creation timestamp;
-same-day sources require a trusted timezone-aware time strictly before 05:30 New York.
+same-day sources require a trusted timezone-aware time strictly before the frozen
+context cutoff (new daily runs 04:30 New York; earlier contexts retain 05:30).
 An earlier explicit context cutoff remains stricter. Collection/Quant fences are unchanged.
 DAY precision is recorded with its conservative day-end bound, not as an invented publication time.
 

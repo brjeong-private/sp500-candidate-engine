@@ -195,7 +195,7 @@ class WeeklyTrainingJob:
                 incumbent_metrics = incumbent_row["metrics"]
             challenger = connection.execute(
                 """
-                SELECT model_name, version, config_hash, artifact_hash,
+                SELECT model_version_id, model_name, version, config_hash, artifact_hash,
                        processor_version_id, label_semantics, model_purpose,
                        return_policy
                   FROM analytics.model_version
@@ -213,6 +213,11 @@ class WeeklyTrainingJob:
         )
         if policy.version != run.policy_version:
             raise RuntimeError("Weekly run policy version does not match configuration")
+        if policy.challenger_model is not None and (
+            summary.selected_shadow_model != policy.challenger_model
+            or challenger["model_name"] != policy.challenger_model
+        ):
+            raise RuntimeError("Challenger family does not match the pinned weekly policy")
         if not policy.performance_gates_enabled:
             logger.warning(
                 "weekly_performance_gates_suspended",
@@ -242,6 +247,7 @@ class WeeklyTrainingJob:
                 model_purpose=run.model_purpose,
                 registered_model=challenger,
                 config_root=self.repository_root / "config" / "analytics",
+                allow_ridge=policy.challenger_model == "ridge",
             )
             uploaded = _upload_model_artifact(packaged)
 
@@ -381,6 +387,7 @@ class WeeklyTrainingJob:
                 model_config=model_config,
                 label_config=label_config,
                 output_root=export_dir.parent.parent / "weekly",
+                challenger_model=policy.challenger_model,
             )
             with self.database.connect() as connection, connection.transaction():
                 connection.execute(

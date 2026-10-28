@@ -8,11 +8,13 @@ import os
 import time
 from collections.abc import Callable, Iterable
 from copy import deepcopy
+from datetime import date, datetime
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
 from fusion_contract import canonical_hash, verify_ack, verify_envelope
+from scheduler import scheduled_information_cutoff
 from settings import Settings
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -170,6 +172,36 @@ def check_exchange_session(analysis_date: str) -> dict[str, Any]:
         "exchange_mic": settings.exchange_mic,
         "is_session": payload["is_session"],
         "data_complete": payload["data_complete"],
+    }
+
+
+def check_monday_session(analysis_date: str) -> dict[str, Any]:
+    analysis = date.fromisoformat(analysis_date)
+    if analysis.weekday() != 0:
+        raise ExternalServiceError("Monday reanalysis requires a Monday")
+    settings = Settings.from_env()
+    payload = request_json(
+        "GET", f"{settings.candidate_base_url}/api/v1/pipeline-runs/monday-eligibility",
+        headers=_candidate_headers(settings), params={"date": analysis_date},
+    )
+    try:
+        price_session = date.fromisoformat(payload["price_session_date"])
+        cutoff = datetime.fromisoformat(payload["cutoff_at"].replace("Z", "+00:00"))
+        expected_cutoff = scheduled_information_cutoff(analysis)
+        if (
+            payload.get("date") != analysis_date
+            or payload.get("exchange_mic") != settings.exchange_mic
+            or payload.get("is_session") is not True
+            or not isinstance(payload.get("data_complete"), bool)
+            or price_session >= analysis or cutoff != expected_cutoff
+        ):
+            raise ValueError("Invalid Monday eligibility")
+    except (KeyError, TypeError, ValueError) as error:
+        raise ExternalServiceError("Monday eligibility response is invalid") from error
+    return {
+        "analysis_date": analysis_date, "is_session": True,
+        "data_complete": payload["data_complete"],
+        "price_session_date": price_session.isoformat(), "decision_cutoff": cutoff.isoformat(),
     }
 
 
@@ -860,7 +892,13 @@ def submit_candidate_daily(request: dict[str, Any]) -> dict[str, Any]:
     ):
         if use_fusion and key in request and request[key] != expected:
             raise ExternalServiceError("Frozen Fusion policy changed during orchestration")
-    existing_candidates = fetch_and_verify_candidates({**request, "existing_only": True})
+    monday_refresh = request.get("monday_refresh") is True
+    if monday_refresh and not use_fusion:
+        raise ExternalServiceError("Monday reanalysis requires MEDIUM_20D Fusion")
+    existing_candidates = (
+        [] if monday_refresh
+        else fetch_and_verify_candidates({**request, "existing_only": True})
+    )
     if existing_candidates and use_fusion:
         page = request_json(
             "GET", f"{settings.candidate_base_url}/api/v1/fusion-selections",
@@ -897,6 +935,8 @@ def submit_candidate_daily(request: dict[str, Any]) -> dict[str, Any]:
             "candidate_count": len(existing_candidates),
         }
     idempotency_key = f"orchestrator-daily-{analysis_date}-{model_purpose.lower()}"
+    if monday_refresh:
+        idempotency_key = f"orchestrator-monday-{analysis_date}-{model_purpose.lower()}"
     if model_purpose == "MEDIUM_20D":
         idempotency_key += "-top20-v1"
     if use_fusion:
@@ -914,8 +954,11 @@ def submit_candidate_daily(request: dict[str, Any]) -> dict[str, Any]:
                 **_candidate_headers(settings), "Idempotency-Key": idempotency_key,
             },
             json_body={
-                "mode": "DAILY", "date": analysis_date, "with_candidates": True,
+                "mode": "DAILY",
+                "date": request["price_session_date"] if monday_refresh else analysis_date,
+                "with_candidates": True,
                 "model_purpose": model_purpose,
+                **({"analysis_date": analysis_date} if monday_refresh else {}),
             },
             expected_statuses=(202,), timeout=PORTAL_SUBMIT_TIMEOUT,
         )
@@ -1021,6 +1064,11 @@ def fetch_fusion_handoff(request: dict[str, Any]) -> dict[str, Any]:
             llm_id=request["llm_preselection_run_id"],
             expected_config_hash=settings.fusion_config_hash,
         )
+        if "decision_cutoff" in request and (
+            datetime.fromisoformat(str(payload["cutoff_at"]).replace("Z", "+00:00"))
+            != datetime.fromisoformat(request["decision_cutoff"])
+        ):
+            raise ValueError("Monday Fusion cutoff mismatch")
     except (ValueError, TypeError, KeyError, ZeroDivisionError, OverflowError) as error:
         raise ExternalServiceError("Fusion handoff verification failed") from error
     return payload

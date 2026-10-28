@@ -5,7 +5,18 @@
 전체 연결은 [전체 아키텍처](./architecture-diagram.md), 다른 분기는
 [LLM](./llm-pipeline-architecture.md)과 [Fusion](./fusion-pipeline-architecture.md)을 따른다.
 
-## 1. 현행 구현·운영 — 2026-10-23
+## 2026-10-28 현행 시점·모델
+
+새 일일 실행과 정보 cutoff는 NY 실행일10월28일부터04:30 ET다. 이전05:30·
+고정 context/manifest·모델 binding·성공 결과·재시도는 보존한다. 가격 특징 끝은
+기존 거래 세션 D이며 월요일 재분석은 직전 실제 거래일 가격·월요일04:30·일요일 표시일이다.
+정규 serving은10월25일 승격한 Ridge `9017d8a4-ed73-5031-a05d-36d899e6330c`·
+schema-v3·Alpha158 RAW 158차원이다. 아래10월23일 LightGBM은 전환 전 운영 기록이다.
+20D label·예측 의미·후보20개·주간 학습 일정/범위는 바꾸지 않는다.
+실제 원천 준비·뉴스/SEC 취득 한계는 [수집 설계](./ingestion-pipeline.md)를 따른다.
+시각을 당기는 것으로 데이터 준비나 성능을 보장하지 않는다.
+
+## 1. 이전 구현·운영 기준선 — 2026-10-23
 
 기존 Backend의 `run_candidate_inference`는 고정 artifact 추론을 수행한다.
 반면 레거시 `train-model`, `score-date`, `select-date`, `run-candidates` CLI는
@@ -30,7 +41,7 @@ effective 시각 DESC → as-of 날짜 DESC → UUID DESC로 선택한다.
 준비된 export/context의 universe 불일치는 거부하고 기존 성공 결과도 **선택된 universe
 version이 일치할 때만** 재사용한다. 오래된 성공 결과를 지우거나 잘못 재사용하지 않는다.
 
-최신 D 정규 실행·해당 복구는 D+1 달력일 NY 05:30(DST 반영)을 고정한다.
+당시 최신 D 정규 실행·해당 복구는 D+1 달력일 NY05:30(DST 반영)을 고정했다.
 이 해석 추가는 명시적 역사 backfill의 기존 versioned cutoff 계약을 변경하지 않는다.
 공개·원문 revision이 cutoff 이전인 자료를 늦게 취득하는 것은 reconstruction 모드의
 계약 안에서만 허용하며 미래 공개 자료나 운영 재현의 늦은 취득을 허용하지 않는다.

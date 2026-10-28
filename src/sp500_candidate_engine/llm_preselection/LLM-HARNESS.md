@@ -15,6 +15,13 @@ v4/v5/v6는 별도 정책 선택이며 v6의 승인 역사 연구 실행은 정�
 명시적 역사 backfill의 기존 versioned 계약은 이 최신일 해석 추가로 변경하지 않는다.
 temporal harness identity는 `llm-cutoff-v2-ny-day`다.
 
+**2026-10-28 전환:** 새 정규 실행의 D+1 NY cutoff는04:30이며 월요일 재분석도
+해당 월요일04:30을 쓴다. 이전 실행·복구는 원래05:30과 context/manifest를 보존한다.
+LLM은 `llm_cutoff(context.cutoff_at)`의 더 이른 경계를 사용하므로 당일04:30
+정각/이후 자료는 거부한다. `llm-ny-day-0530-v1`의 legacy 상한과 이전 prompt/cache
+identity는 유지하고 신규 검색 지시문의 시각만 실제 context에 맞춘다.
+정규 event v2 DB-only·rubric·공유3회 제한은 변경하지 않으며 검색 정책을 자동 활성화하지 않는다.
+
 ## 1. 취득 주체와 데이터 경계
 
 1. 기존 DB packet은 고정 context/manifest에서 읽는다.
@@ -35,7 +42,7 @@ Azure 검색은 Bing Grounding을 사용하며 별도 비용·데이터 처리 �
 - 업무 날짜와 cutoff는 기존 실행 값을 고정한다. 재실행 시 현재 시각으로 이동하지 않는다.
 - **LLM만 적용:** cutoff의 뉴욕 날짜보다 이전 공개/원문 버전일은 일자만 판정한다.
   생성 시각 부재를 이유로 전일 자료를 거부하지 않는다. 당일은 timezone-aware 시각이
-  뉴욕 05:30보다 엄격히 이전이어야 한다. 당일 날짜만 있거나 정각/이후이면 거부한다.
+  해당 고정 cutoff(새 정규04:30, 이전05:30)보다 엄격히 이전이어야 한다. 당일 날짜만 있거나 정각/이후이면 거부한다.
   별도 cutoff가 더 이르면 그 경계를 넘기지 않는다. 사건일이 아닌 공개/버전일 기준이다.
   시각이 있으면 NY 날짜로 변환하고 날짜만 있으면 NY 달력일로 본다.
   이 규칙은 Python `asof.py`가 강제하며 수집/정량 규칙은 바꾸지 않는다.
@@ -62,7 +69,7 @@ Azure 검색은 Bing Grounding을 사용하며 별도 비용·데이터 처리 �
   (`candidate-citations.json` 같은 별도 원문 파일에 의존하지 않는다).
   URL 경로 날짜와 페이지 게시 metadata(`article:published_time`·`datePublished`·`<time datetime>`)
   중 더 늦은 값을 쓰며 수정 시각은 보지 않는다. 뉴욕 기준 전일 이전은 일자만으로 승인하고,
-  당일은 timezone이 있는 시각이 05:30 이전일 때만 승인한다. 날짜 미확인·당일 시각 부재·
+  당일은 timezone이 있는 시각이 해당 cutoff 이전일 때만 승인한다. 날짜 미확인·당일 시각 부재·
   미래 날짜·HTTPS 공개 호스트가 아닌 URL·fetch 실패는 해당 출처만 거부(fail closed)한다.
   승인된 문단의 날짜 라벨은 모델 값이 아니라 Python이 쓴 값이며 재생 시 같은 규칙으로 재검증한다.
   모델이 쓴 공개일은 증거로 쓰지 않는다.

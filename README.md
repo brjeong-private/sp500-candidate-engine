@@ -8,6 +8,69 @@
 공통 범위·무결성·시점·재현성 규칙은 [PROJECT-HARNESS.md](PROJECT-HARNESS.md)를
 우선합니다. 이 문서의 설계 계약은 운영 배포 완료를 의미하지 않습니다.
 
+## 일일 실행·cutoff 04:30 전환 — 2026-10-28
+
+뉴욕 실행일 **2026-10-28부터 실행 시각과 새 정보 cutoff를 모두 04:30 ET**로 적용합니다.
+10월27일 가격의 오늘 실행은 `2026-10-28T08:30Z`·**한국시간17:30**입니다.
+겨울 EST에는 09:30Z·한국시간18:30이며 UTC 매시30분 timer·중복 방지 ID는 유지합니다.
+기존 실행·데이터·context·manifest·cutoff·실패 기록·재시도 기준과 전달 hash는 바꾸지 않습니다.
+이전 실행일은 NY05:30으로 재현하며 전환 후 NY05:30에 두 번째 정규 실행을 하지 않습니다.
+
+월요일 주말 재분석도 새 실행부터04:30입니다. 다음 11월2일 실행은 NY04:30(`09:30Z`),
+가격일10월30일·표시일11월1일이며 기존 10월26일 실행의05:30은 그대로입니다.
+주간 Ridge 재학습 일정·학습 범위·20D label은 변경하지 않습니다.
+
+04:30은 공급자 준비 SLA나 개장 전 완료 보장이 아닙니다. `data_complete`는 시간 gate이고
+실제 가격 준비는 수집 품질 검사로 확인합니다. 현행 DAILY SEC는 참조 JSON만 갱신하며
+bulk ZIP을 매일 받지 않습니다. 일반 DAILY 뉴스는 기존 D+1 NY00:00 요청 상한을 유지하고,
+월요일 명시적 뉴스·range backfill만 해당 cutoff까지 요청합니다. cutoff는 허용 상한이지
+그 시각까지 모든 정보가 수집된다는 보장이 아닙니다.
+전체 문서의 상세 계약은 [공통 하네스](PROJECT-HARNESS.md)와
+[수집 아키텍처](.github/modernize/assessment/engines/facts/ingestion-pipeline.md)를 따릅니다.
+아래 날짜가 붙은 이전 운영 확인·05:30 증적은 그 당시 상태로 보존합니다.
+
+2026-10-28 **13:11 KST에 Backend·Function 운영 반영을 확인**했습니다.
+기존 context·manifest·요청·stage 이력과 과거 Fusion 날짜 그룹·전달 hash는 그대로입니다.
+첫04:30 정규 tick은 2026-10-28 17:30 KST로, 위 확인 시점에는 실행 전이었습니다.
+수동 수집·후보 실행은 하지 않았습니다.
+
+## 월요일 주말 정보 재분석 — 2026-10-26
+
+Backend·Function 운영 배포와 `MONDAY_REANALYSIS_ENABLED=true` 활성화를 확인했습니다.
+월요일 NY04:30(기존 10월26일 실행은05:30)에 직전 실제 XNYS 거래일 가격과 월요일 정보 cutoff로 Quant·LLM·Fusion을
+새로 산출합니다. 금요일 휴장도 거래소 달력으로 처리하며 다른 요일의 기존 일정은 유지합니다.
+월요일 전용 실행 ID·멱등성 key를 사용하므로 금요일 결과와 다음 화요일의 정규 실행을
+덮어쓰지 않습니다. 실제 취득 시각과 분석 cutoff는 분리하고 과거 가용성이 확인된 원천만
+고정 context에 포함합니다. 배포·활성화와 개별 재분석 성공은 별도로 확인합니다.
+
+10월26일 분석분은 10월27일 KST에 복구 완료를 확인했습니다. 가격은 10월23일,
+정보 cutoff는 10월26일 NY 05:30(`09:30Z`)이며 늦은 취득 자료는
+`HISTORICAL_RECONSTRUCTION`입니다. 성공한 수집·Ridge Quant20과 고정 context를
+재사용해 독립 LLM20·Fusion20·설명20개를 저장했고, Fusion
+`1f460167-4e69-4ec1-b166-078c925a0247`의 외부20개 전량 ACK를 확인했습니다.
+DB 중지로 중단된 원래 DAILY의 `PARTIAL_SUCCESS`·Durable `FAILED`와 금요일 결과는
+보존했습니다. 이 완료는 후보 생성·전달이며 외부 분석 리포트 완료를 의미하지 않습니다.
+
+주말 재분석의 Fusion 읽기 API·Portal 표시 분석일은 직전 일요일 `2026-10-25`로
+구분합니다. 월요일 실행 날짜·정보 cutoff는 유지하고 가격 기준일 `2026-10-23`과
+원래 20개 작업·전달 hash·금요일 결과는 보존했습니다.
+
+## 신규 주간 Ridge 전환 — 2026-10-25
+
+사용자 승인으로 신규 주간 기본 정책 `weekly-v3-20d-ridge`는 MEDIUM_20D challenger를
+Ridge로 고정합니다. 기존 Alpha158·20D label·수익률 의미와 Ridge alpha=10을 유지하며,
+LightGBM·momentum 비교 지표도 저장합니다. v1/v2 실행 기록과 과거 후보는 변경하지 않습니다.
+성능 임계값 유예·coverage/test block·finite·artifact·CAS·smoke·rollback은 그대로입니다.
+학습된 median imputer·standard scaler·Ridge 계수를 schema-v3 JSON으로 내보내고
+실제 특징의 예측 동등성을 확인한 뒤 명시적으로 패키징합니다. serving pickle/refit은 금지합니다.
+아래 10월23일 표는 전환 전 운영 기준선이며, 코드·배포만으로 모델 활성화를 주장하지 않습니다.
+
+2026-10-25 20:41 KST에 W43 run `4b03b9ab-072e-5a4f-8064-d242e3677f40`의
+학습 Job 성공·`PROMOTED`·activation smoke 통과를 확인했습니다. 활성 Ridge는
+`9017d8a4-ed73-5031-a05d-36d899e6330c`이며 schema-v3·158차원 `ridge.json`도 확인했습니다.
+이후 신규 DAILY는 active assignment를 우선 사용하고 이미 모델을 고정한 실행·과거 후보는 유지합니다.
+중복 시작 시도의 실패 이력은 보존했으며 별도 완료 확인 orchestration은 재학습 없이 성공했습니다.
+
 ## 구현·운영 기준 — 2026-10-23 확인
 
 아래는 운영 설정·실제 10월22일 결과 lineage·배포 source hash를 대조한 상태입니다.
@@ -21,7 +84,7 @@
 | 운영 LLM | `daily-llm-event-preselection:2`, `llm-event-preselection-v3-ko`, evidence schema 2, DB-only |
 | 평가 배포 | `gpt-6.1-sol`, API `2024-10-21`, 관리 ID 인증, 호출 timeout 180초 |
 | Fusion·전달 | k=10·섹터 2→4·최종20, `fusion-top20-v1` 전량 ACK; 코드 기본 OFF와 운영 ON 구분 |
-| 정규 일정 | 매일 NY 05:30에 직전 달력 날짜 처리·비거래일 skip; 신규 주말 학습은 MEDIUM_20D만 |
+| 정규 일정 | 매일 NY 05:30에 직전 달력 날짜 처리·비거래일 skip; 승인된 월요일 재분석은 직전 거래일 가격+월요일 cutoff 사용; 신규 주말 학습은 MEDIUM_20D만 |
 | 주간 정책 | `weekly-v2-20d-performance-suspended`: 성능 임계값만 비강제, 데이터·finite·artifact·CAS·smoke·rollback 유지 |
 | DB·조회 | migration [025](sql/025_quant_result_deletion.sql)까지 적용; 독립 stage·v2 이유/설명 API·회사명 조회 배포 |
 
@@ -103,7 +166,7 @@ flowchart LR
         subgraph Quantitative["Independent Quantitative Pipeline"]
             Export["Qlib Export<br/>adjusted OHLCV · calendar · span"]
             Features["Alpha158 RAW<br/>158 features · max 60 sessions"]
-            Model["Pinned LightGBM Artifact<br/>daily MEDIUM_20D · legacy SHORT_5D"]
+            Model["Pinned Active Artifact<br/>Ridge MEDIUM_20D · legacy SHORT_5D"]
             QuantTop["Quant Top 20<br/>issuer · sector policy"]
         end
         subgraph LlmPipeline["Independent LLM Pipeline · flagged"]
@@ -130,7 +193,7 @@ flowchart LR
         LlmApi -.-> Fusion
         Fusion -.-> FinalApi
 
-        Durable["Python Durable Functions<br/>05:30 ET daily · idempotent control plane"]
+        Durable["Python Durable Functions<br/>04:30 ET daily · dated cutoff · idempotent"]
         Operations["Private Storage · Key Vault<br/>App Insights · weekly-only ACS Email"]
         Weekly["Weekly Training-only<br/>MEDIUM_20D only · integrity gates"]
         Registry["Immutable Artifacts<br/>active assignment · generation CAS"]
@@ -197,7 +260,7 @@ CLI는 `run-stage`, `show-stage`, `retry-stage`이며 기존 학습 CLI와 의�
 
 ```mermaid
 flowchart LR
-    Timer["05:30 America/New_York<br/>MEDIUM_20D daily"] --> Collect["공통 수집·정규화·품질 검사"]
+    Timer["04:30 America/New_York<br/>MEDIUM_20D daily · from 2026-10-28"] --> Collect["공통 수집·정규화·품질 검사"]
     Collect --> Spine[("Candidate PostgreSQL<br/>snapshot·manifest·cutoff")]
     Spine --> Quant["Qlib export·Alpha158<br/>고정 LightGBM 추론"]
     Quant --> Quant20["정량 Top 20<br/>issuer·sector 정책"]
@@ -250,10 +313,14 @@ ACK는 외부 접수 확인이지 분석 보고서 완료가 아닙니다. 포�
 
 ### 일일 control plane
 
-1. UTC 매시 30분 timer가 뉴욕 현지 `05:30`일 때만 직전 달력 날짜의
+1. UTC 매시 30분 timer가 뉴욕 현지 `04:30`(2026-10-28부터)일 때만 직전 달력 날짜의
    `candidate-daily-YYYY-MM-DD-medium_20d`를 시작합니다. DST는 timezone으로 처리합니다.
    신규 정규 실행은 Fusion 활성·정책/hash를 고정하며 비활성이면 시작하지 않습니다.
 2. Candidate XNYS session 조회에서 비거래일이면 외부 실행 없이 skip합니다.
+   단, `MONDAY_REANALYSIS_ENABLED=true`인 월요일은 마지막 거래일 가격과 월요일
+   해당 월요일 NY04:30까지의 주말 뉴스로 새 Quant·LLM·Fusion을 생성합니다. 금요일 휴장 시 실제
+   마지막 거래일을 사용합니다. 기존 금요일 결과는 보존하며 가격 기준일과 월요일
+   `analysis_date`·정보 cutoff를 분리합니다. 새 월요일 결과는 금요일 당시 예측이 아닙니다.
 3. readiness를 확인하고 날짜·모델별 유효한 정량 20개가 이미 있어도 정규 실행을
    완료로 간주하지 않습니다. 같은 원천 Quant run·Fusion 정책/hash의 성공 Fusion이
    있어야 다음 전달 단계로 재개합니다. 비활성 수동·호환 경로만 `SKIPPED_EXISTING`을 사용합니다.

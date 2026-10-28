@@ -40,8 +40,9 @@ def test_segment_index_excludes_labels_not_mature_at_fit_time() -> None:
     assert selected.tolist() == [(pd.Timestamp("2026-01-02"), "IA")]
 
 
+@pytest.mark.parametrize("challenger_model", [None, "ridge"])
 def test_training_only_workflow_disables_score_and_selection_persistence(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, challenger_model,
 ) -> None:
     expected = TrainingWorkflowSummary(
         experiment_key="experiment",
@@ -69,11 +70,35 @@ def test_training_only_workflow_disables_score_and_selection_persistence(
         model_config=sentinel.model_config,
         label_config=sentinel.label_config,
         output_root=Path("output"),
+        challenger_model=challenger_model,
     )
 
     assert result is expected
     assert captured["selection_config"] is None
     assert captured["persist_selection"] is False
+    assert captured["challenger_model"] == challenger_model
+
+
+def test_pinned_ridge_does_not_select_better_lightgbm():
+    metrics = {
+        name: {
+            "coverage": 1.0, "test_blocks": 4, "rank_ic_mean": rank_ic,
+            "fold_rank_ic_median": 0.01, "net_top_10_return": 0.02,
+            "max_drawdown_top_10": -0.1,
+        }
+        for name, rank_ic in (("lightgbm", 0.05), ("ridge", -0.01))
+    }
+    assert phase45_workflow._select_shadow_model(metrics) == "lightgbm"
+    assert phase45_workflow._select_shadow_model(metrics, challenger_model="ridge") == "ridge"
+    metrics["ridge"]["coverage"] = 0.79
+    with pytest.raises(RuntimeError, match="No candidate model passed"):
+        phase45_workflow._select_shadow_model(metrics, challenger_model="ridge")
+
+
+@pytest.mark.parametrize("challenger_model", ["unknown", {}, False])
+def test_unknown_pinned_model_fails_closed(challenger_model):
+    with pytest.raises(ValueError, match="Unsupported pinned"):
+        phase45_workflow._select_shadow_model({}, challenger_model=challenger_model)
 
 
 def test_workflow_rejects_inconsistent_selection_persistence_contract() -> None:

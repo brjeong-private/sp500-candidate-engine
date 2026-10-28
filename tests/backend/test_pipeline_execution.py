@@ -6,7 +6,7 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -229,6 +229,20 @@ def test_session_eligibility_uses_exchange_calendar_and_cutoff(service):
     ) == (True, False)
 
 
+@pytest.mark.parametrize(("target", "now", "complete"), [
+    (date(2026, 10, 26), datetime(2026, 10, 27, 8, 30, tzinfo=UTC), False),
+    (date(2026, 10, 26), datetime(2026, 10, 27, 9, 30, tzinfo=UTC), True),
+    (date(2026, 10, 27), datetime(2026, 10, 28, 8, 29, 59, tzinfo=UTC), False),
+    (date(2026, 10, 27), datetime(2026, 10, 28, 8, 30, tzinfo=UTC), True),
+    (date(2026, 10, 30), datetime(2026, 10, 31, 8, 30, tzinfo=UTC), True),
+    (date(2026, 11, 2), datetime(2026, 11, 3, 9, 30, tzinfo=UTC), True),
+])
+def test_session_eligibility_switches_at_dated_cutoff_without_rewriting_history(
+    service, target, now, complete,
+):
+    assert service.session_eligibility(target, now=now) == (True, complete)
+
+
 def test_acceptance_persists_same_id_then_executes_daily_and_candidates(service, monkeypatch):
     run = service.accept(daily(), "daily-2026-10-08")
     assert service.database.runs[run.process_run_id]["status"] == "PENDING"
@@ -303,8 +317,9 @@ def test_daily_routes_parallel_preselection_outside_quantitative_inference(
     assert callable(runner.call_args.kwargs["preselection_runner"]) == parallel
 
 
+@pytest.mark.parametrize("analysis_date", [None, date(2026, 10, 12)])
 def test_daily_preselection_passes_one_prepared_context_to_both_pipelines(
-    service, monkeypatch
+    service, monkeypatch, analysis_date,
 ):
     from sp500_candidate_engine.analytics.historical_export import (
         HistoricalInputContext,
@@ -313,10 +328,12 @@ def test_daily_preselection_passes_one_prepared_context_to_both_pipelines(
     from sp500_candidate_engine.llm_preselection import pipeline
     from sp500_candidate_engine.llm_preselection.service import LlmPreselectionSummary
 
-    target = date(2026, 10, 8)
+    target = date(2026, 10, 9)
     process_id = uuid.uuid4()
     context = HistoricalInputContext(
-        uuid.uuid4(), uuid.uuid4(), execution.backfill_cutoff(target)
+        uuid.uuid4(), uuid.uuid4(),
+        execution.monday_analysis_window(analysis_date)[1]
+        if analysis_date is not None else execution.backfill_cutoff(target),
     )
     prepare = MagicMock(return_value=context)
     export = MagicMock(side_effect=AssertionError("Shared preparation must not export Qlib"))
@@ -335,7 +352,7 @@ def test_daily_preselection_passes_one_prepared_context_to_both_pipelines(
 
     result = asyncio.run(
         service.run_daily_preselections(
-            target_date=target, process_run_id=process_id
+            target_date=target, process_run_id=process_id, analysis_date=analysis_date,
         )
     )
 
@@ -349,6 +366,7 @@ def test_daily_preselection_passes_one_prepared_context_to_both_pipelines(
         start_date=date(2025, 10, 8),
         end_date=target,
         decision_cutoff=context.cutoff_at,
+        **({"require_snapshot_available_by_cutoff": True} if analysis_date is not None else {}),
     )
     export.assert_not_called()
 
@@ -763,6 +781,7 @@ def test_pinned_inference_exports_warmup_predicts_and_reuses_model_without_train
     horizon,
     model_version,
     model_family,
+    analysis_date=None,
 ):
     import numpy as np
     import pandas as pd
@@ -776,7 +795,11 @@ def test_pinned_inference_exports_warmup_predicts_and_reuses_model_without_train
 
     if model_family == "ridge" and model_purpose != "MEDIUM_20D":
         pytest.skip("Ridge serving is explicitly MEDIUM_20D only")
-    target = date(2026, 10, 8)
+    target = date(2026, 10, 8) if analysis_date is None else date(2026, 10, 23)
+    cutoff = (
+        execution.backfill_cutoff(target) if analysis_date is None
+        else execution.monday_analysis_window(analysis_date)[1]
+    )
     root = Path(__file__).parents[2]
     model = load_versioned_config(
         root / "config" / "analytics" / model_filename, required_keys=("version",)
@@ -874,13 +897,19 @@ def test_pinned_inference_exports_warmup_predicts_and_reuses_model_without_train
                     processor_version_id=None,
                     promotion_status="SHADOW",
                     training_export_end=(
-                        date(2026, 10, 9) if violation == "future_training" else date(2026, 10, 7)
+                        target + timedelta(days=1) if violation == "future_training"
+                        else target if analysis_date is not None
+                        else target - timedelta(days=1)
+                    ),
+                    created_at=(
+                        cutoff + timedelta(seconds=1) if violation == "model_not_known"
+                        else cutoff - timedelta(days=1)
                     ),
                 )
             ]
         )
         if "SELECT m.*" in sql
-        else Result([{"cutoff_at": execution.backfill_cutoff(target)}])
+        else Result([{"cutoff_at": cutoff}])
     )
     database = MagicMock()
     database.connect.return_value.__enter__.return_value = connection
@@ -937,6 +966,14 @@ def test_pinned_inference_exports_warmup_predicts_and_reuses_model_without_train
     persist = MagicMock(return_value=selection_id)
     monkeypatch.setattr(SelectionRepository, "persist", persist)
     monkeypatch.setenv("LLM_PRESELECTION_ENABLED", "true")
+    inference_options = {}
+    if analysis_date is not None:
+        inference_options = {
+            "analysis_date": analysis_date,
+            "input_context": historical_export.HistoricalInputContext(
+                context_id, universe_id, cutoff
+            ),
+        }
     if violation is not None:
         with pytest.raises(RuntimeError):
             service.run_candidate_inference(
@@ -944,6 +981,7 @@ def test_pinned_inference_exports_warmup_predicts_and_reuses_model_without_train
                 target_date=target,
                 repository_root=root,
                 model_purpose=model_purpose,
+                **inference_options,
             )
         train.assert_not_called()
         booster.predict.assert_not_called()
@@ -954,6 +992,7 @@ def test_pinned_inference_exports_warmup_predicts_and_reuses_model_without_train
         target_date=target,
         repository_root=root,
         model_purpose=model_purpose,
+        **inference_options,
     )
     assert result.model_version_id == model_id
     assert result.scoring_run_id == scoring_id
@@ -967,14 +1006,14 @@ def test_pinned_inference_exports_warmup_predicts_and_reuses_model_without_train
     assert (
         export.call_args.kwargs["output_root"] == service.workspace_dir / "data" / "output" / "qlib"
     )
-    assert export.call_args.kwargs["decision_cutoff"] == execution.backfill_cutoff(target)
+    assert export.call_args.kwargs["decision_cutoff"] == cutoff
     assert compute.call_args.kwargs["start_date"] == target
     assert compute.call_args.kwargs["end_date"] == target
     assert create_score.call_args.kwargs["model_version_id"] == model_id
     assert create_score.call_args.kwargs["score_semantics"] == score_semantics
     assert create_score.call_args.kwargs["prediction_horizon_sessions"] == horizon
     assert write_scores.call_args.kwargs["prediction_horizon"] == horizon
-    assert persist.call_args.kwargs["cutoff_at"] == execution.backfill_cutoff(target)
+    assert persist.call_args.kwargs["cutoff_at"] == cutoff
     train.assert_not_called()
     if model_family == "ridge":
         ridge.predict.assert_called_once()
@@ -989,6 +1028,20 @@ def test_pinned_inference_exports_warmup_predicts_and_reuses_model_without_train
     assert len(output["candidates"]) == instrument_count
     assert output["policy_version"] == (
         "medium-20d-top20-v1" if model_purpose == "MEDIUM_20D" else "1"
+    )
+
+
+@pytest.mark.parametrize("violation", [None, "future_training", "model_not_known"])
+def test_monday_ridge_is_as_of_monday_not_a_retroactive_friday_prediction(
+    service, monkeypatch, violation,
+):
+    test_pinned_inference_exports_warmup_predicts_and_reuses_model_without_training(
+        service=service, monkeypatch=monkeypatch, violation=violation,
+        model_purpose="MEDIUM_20D", model_filename="model_lightgbm_20d_v1.yaml",
+        label_filename="label_forward_return_20d_v1.yaml",
+        label_semantics="RAW_STOCK_20D_RETURN", score_semantics="PREDICTED_20D_RETURN",
+        horizon=20, model_version="1", model_family="ridge",
+        analysis_date=date(2026, 10, 26),
     )
 
 

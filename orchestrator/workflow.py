@@ -96,7 +96,14 @@ def _run_fusion_handoff(
         raise RuntimeError("Fusion stage did not provide pinned source run identities")
     envelope = yield context.call_activity(
         "fetch_fusion_handoff",
-        {"analysis_date": request["analysis_date"], **{key: source[key] for key in identifiers}},
+        {
+            "analysis_date": request.get("price_session_date", request["analysis_date"]),
+            **{key: source[key] for key in identifiers},
+            **(
+                {"decision_cutoff": request["decision_cutoff"]}
+                if request.get("monday_refresh") is True else {}
+            ),
+        },
     )
     if request.get("fusion_external_delivery_enabled") is not True:
         return result(
@@ -202,6 +209,11 @@ def _finish_model(
     request: dict[str, Any],
     final: dict[str, Any],
 ) -> Generator[Any, Any, dict[str, Any]]:
+    if request.get("monday_refresh") is True:
+        final.update({
+            key: request[key] for key in ("price_session_date", "decision_cutoff")
+            if key in request
+        })
     yield from _emit(
         context,
         "pipeline.model.terminal",
@@ -347,7 +359,19 @@ def daily_orchestrator(context: Any) -> Generator[Any, Any, dict[str, Any]]:
             request=request,
             stage="model",
         )
-        session = yield context.call_activity("check_exchange_session", analysis_date)
+        session = yield context.call_activity(
+            "check_monday_session" if request.get("monday_refresh") is True
+            else "check_exchange_session",
+            analysis_date,
+        )
+        if request.get("monday_refresh") is True:
+            if model_purpose != "MEDIUM_20D" or request.get("fusion_enabled") is not True:
+                raise RuntimeError("Monday reanalysis requires MEDIUM_20D Fusion")
+            request = {
+                **request,
+                "price_session_date": session["price_session_date"],
+                "decision_cutoff": session["decision_cutoff"],
+            }
         if not session["is_session"]:
             final = result(
                 "SUCCEEDED",
@@ -368,6 +392,12 @@ def daily_orchestrator(context: Any) -> Generator[Any, Any, dict[str, Any]]:
             "analysis_date": analysis_date,
             "model_purpose": model_purpose,
         }
+        if request.get("monday_refresh") is True:
+            candidate_request.update({
+                "monday_refresh": True,
+                "price_session_date": request["price_session_date"],
+                "decision_cutoff": request["decision_cutoff"],
+            })
         if request.get("fusion_enabled") is True and model_purpose == "MEDIUM_20D":
             candidate_request["fusion_enabled"] = True
             for key in ("fusion_policy_version", "fusion_config_hash"):
