@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import azure.durable_functions as df
@@ -49,10 +50,12 @@ from clients import weekly_training_job_status as weekly_training_job_status_cli
 from clients import weekly_training_status as weekly_training_status_client
 from guardian import run_guardian
 from scheduler import (
+    NEW_YORK,
     monday_orchestration_instance_id,
     orchestration_instance_id,
     parent_orchestration_instance_id,
     scheduled_analysis_date,
+    scheduled_information_cutoff,
     scheduled_monday_analysis_date,
     scheduled_weekly_iso_week,
     validate_model_purpose,
@@ -247,18 +250,30 @@ async def _manual_orchestration_start(
 
 @app.function_name(name="hourly_timer")
 @app.timer_trigger(
-    schedule="0 30 * * * *",
+    schedule="0 0,30 * * * *",
     arg_name="timer",
     run_on_startup=False,
     use_monitor=True,
 )
 @app.durable_client_input(client_name="client")
 async def hourly_timer(timer: func.TimerRequest, client: df.DurableOrchestrationClient) -> None:
-    del timer
-    await _hourly_timer(client)
+    await _hourly_timer(client, scheduled_at=_timer_scheduled_at(timer))
 
 
-async def _hourly_timer(client: df.DurableOrchestrationClient) -> None:
+def _timer_scheduled_at(timer: func.TimerRequest) -> datetime:
+    # 호스트는 실행을 마친 뒤 Next를 갱신하므로 현재 호출의 원래 예약 시각이다.
+    value = timer.schedule_status.get("Next")
+    if not isinstance(value, str):
+        raise ValueError("Timer ScheduleStatus.Next must be an ISO timestamp")
+    scheduled_at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if scheduled_at.tzinfo is None:
+        raise ValueError("Timer ScheduleStatus.Next must include a timezone")
+    return scheduled_at.astimezone(UTC)
+
+
+async def _hourly_timer(
+    client: df.DurableOrchestrationClient, *, scheduled_at: datetime | None = None,
+) -> None:
     now = datetime.now(UTC)
     iso_week = scheduled_weekly_iso_week(now)
     if iso_week is not None:
@@ -269,11 +284,21 @@ async def _hourly_timer(client: df.DurableOrchestrationClient) -> None:
                 weekly_instance_id,
                 _weekly_parent_input(iso_week),
             )
+    daily_time = scheduled_at if scheduled_at is not None else now
+    if scheduled_at is not None:
+        if scheduled_at > now + timedelta(seconds=1):
+            raise ValueError("Timer scheduled time must not be in the future")
+        daily_cutoff = scheduled_information_cutoff(now.astimezone(NEW_YORK).date())
+        if scheduled_at <= daily_cutoff <= now:
+            daily_time = daily_cutoff
+    if daily_time.astimezone(NEW_YORK).date() != now.astimezone(NEW_YORK).date():
+        logging.warning("Skipping overdue daily timer from a previous New York date")
+        return
     monday_date = (
-        scheduled_monday_analysis_date(now)
+        scheduled_monday_analysis_date(daily_time)
         if boolean_flag("MONDAY_REANALYSIS_ENABLED", False) else None
     )
-    analysis_date = monday_date or scheduled_analysis_date(now)
+    analysis_date = monday_date or scheduled_analysis_date(daily_time)
     if analysis_date is None:
         return
     if _is_active_instance(
@@ -286,11 +311,9 @@ async def _hourly_timer(client: df.DurableOrchestrationClient) -> None:
         else orchestration_instance_id(analysis_date, model_purpose)
     )
     status = await client.get_status(instance_id)
-    if monday_date is not None and not (
+    if not (
         status is None or (isinstance(status, DurableOrchestrationStatus) and not status)
     ):
-        return
-    if _is_active_instance(status):
         return
     daily_input = _orchestration_input(analysis_date, model_purpose)
     if monday_date is not None:
