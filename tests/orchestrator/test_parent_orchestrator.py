@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from azure.functions.timer import TimerRequest
 
 ORCHESTRATOR_ROOT = Path(__file__).resolve().parents[2] / "orchestrator"
 sys.path.insert(0, str(ORCHESTRATOR_ROOT))
@@ -167,6 +170,68 @@ class TimerClient:
         self.started.append((name, instance_id, client_input))
 
 
+@pytest.fixture
+def invoke_timer(monkeypatch):
+    def invoke(due, now, existing=None):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.fromisoformat(now).astimezone(tz)
+
+        monkeypatch.setattr(function_app, "datetime", Clock)
+        monkeypatch.setenv("FUSION_ENABLED", "true")
+        monkeypatch.setenv("MONDAY_REANALYSIS_ENABLED", "true")
+        client = TimerClient(existing)
+        timer = TimerRequest(
+            past_due=True,
+            schedule_status={"Last": "2026-12-10T06:30:00Z", "Next": due},
+        )
+        handler = inspect.unwrap(function_app.hourly_timer.build().get_user_function())
+        asyncio.run(handler(timer, client))
+        return client
+
+    return invoke
+
+
+@pytest.mark.parametrize(("due", "now", "expected"), [
+    ("2026-12-10T07:00:00Z", "2026-12-10T07:00:20+00:00",
+     "candidate-daily-2026-12-09-medium_20d"),
+    ("2026-12-10T07:00:00Z", "2026-12-10T07:01:05+00:00",
+     "candidate-daily-2026-12-09-medium_20d"),
+    ("2026-12-10T08:00:00Z", "2026-12-10T08:01:05+00:00", None),
+    ("2026-12-10T09:30:00Z", "2026-12-10T09:31:05+00:00", None),
+    ("2026-12-11T07:00:00Z", "2026-12-11T07:01:05+00:00", None),
+    ("2026-12-11T09:30:00Z", "2026-12-11T09:31:05+00:00",
+     "candidate-daily-2026-12-10-medium_20d"),
+    ("2026-12-14T09:30:00Z", "2026-12-14T09:31:05+00:00",
+     "candidate-monday-refresh-2026-12-14-medium_20d"),
+])
+@pytest.mark.parametrize("existing", [
+    None, function_app.DurableOrchestrationStatus.from_json(""),
+], ids=["none", "sdk-missing-instance"])
+def test_timer_uses_original_due_time(invoke_timer, due, now, expected, existing):
+    client = invoke_timer(due, now, existing)
+    if expected is None:
+        assert client.started == []
+    else:
+        assert len(client.started) == 1
+        assert client.started[0][1] == expected
+
+
+def test_timer_does_not_backfill_a_previous_execution_day(invoke_timer, caplog):
+    client = invoke_timer("2026-12-10T07:00:00Z", "2026-12-11T07:01:05+00:00")
+    assert client.started == []
+    assert "previous New York date" in caplog.text
+
+
+@pytest.mark.parametrize("status", [
+    {}, {"Next": None}, {"Next": "not-a-timestamp"}, {"Next": "2026-12-10T07:00:00"},
+])
+def test_timer_rejects_missing_or_ambiguous_schedule(status):
+    with pytest.raises(ValueError):
+        function_app._timer_scheduled_at(SimpleNamespace(schedule_status=status))
+
+
 def test_timer_starts_only_deterministic_medium_daily_instance(monkeypatch):
     monkeypatch.setenv("FUSION_ENABLED", "true")
     monkeypatch.setenv("FUSION_EXTERNAL_DELIVERY_ENABLED", "true")
@@ -219,16 +284,16 @@ def test_timer_fusion_does_not_implicitly_enable_external_delivery(monkeypatch):
     assert client.started[0][2]["fusion_external_delivery_enabled"] is False
 
 
-def test_timer_restarts_terminal_medium_instance(monkeypatch):
+@pytest.mark.parametrize("runtime_status", ["Completed", "Failed", "Terminated", "Suspended"])
+def test_timer_does_not_restart_existing_medium_instance(monkeypatch, runtime_status):
     monkeypatch.setenv("FUSION_ENABLED", "true")
     monkeypatch.setattr(function_app, "scheduled_analysis_date", lambda _now: date(2026, 10, 9))
     monkeypatch.setattr(function_app, "scheduled_weekly_iso_week", lambda _now: None)
-    client = TimerClient(existing={"runtime_status": "Completed"})
+    client = TimerClient(existing={"runtime_status": runtime_status})
 
     asyncio.run(function_app._hourly_timer(client))
 
-    assert len(client.started) == 1
-    assert client.started[0][1] == "candidate-daily-2026-10-09-medium_20d"
+    assert client.started == []
 
 
 def test_timer_does_not_restart_active_medium_instance(monkeypatch):
