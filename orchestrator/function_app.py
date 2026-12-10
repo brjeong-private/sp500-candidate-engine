@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import azure.durable_functions as df
@@ -55,6 +55,7 @@ from scheduler import (
     orchestration_instance_id,
     parent_orchestration_instance_id,
     scheduled_analysis_date,
+    scheduled_information_cutoff,
     scheduled_monday_analysis_date,
     scheduled_weekly_iso_week,
     validate_model_purpose,
@@ -284,6 +285,12 @@ async def _hourly_timer(
                 _weekly_parent_input(iso_week),
             )
     daily_time = scheduled_at if scheduled_at is not None else now
+    if scheduled_at is not None:
+        if scheduled_at > now + timedelta(seconds=1):
+            raise ValueError("Timer scheduled time must not be in the future")
+        daily_cutoff = scheduled_information_cutoff(now.astimezone(NEW_YORK).date())
+        if scheduled_at <= daily_cutoff <= now:
+            daily_time = daily_cutoff
     if daily_time.astimezone(NEW_YORK).date() != now.astimezone(NEW_YORK).date():
         logging.warning("Skipping overdue daily timer from a previous New York date")
         return

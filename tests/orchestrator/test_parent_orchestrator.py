@@ -198,10 +198,14 @@ def invoke_timer(monkeypatch):
      "candidate-daily-2026-12-09-medium_20d"),
     ("2026-12-10T07:00:00Z", "2026-12-10T07:01:05+00:00",
      "candidate-daily-2026-12-09-medium_20d"),
+    ("2026-12-10T06:30:00Z", "2026-12-10T07:01:05+00:00",
+     "candidate-daily-2026-12-09-medium_20d"),
     ("2026-12-10T08:00:00Z", "2026-12-10T08:01:05+00:00", None),
     ("2026-12-10T09:30:00Z", "2026-12-10T09:31:05+00:00", None),
     ("2026-12-11T07:00:00Z", "2026-12-11T07:01:05+00:00", None),
     ("2026-12-11T09:30:00Z", "2026-12-11T09:31:05+00:00",
+     "candidate-daily-2026-12-10-medium_20d"),
+    ("2026-12-10T07:00:00Z", "2026-12-11T09:31:05+00:00",
      "candidate-daily-2026-12-10-medium_20d"),
     ("2026-12-14T09:30:00Z", "2026-12-14T09:31:05+00:00",
      "candidate-monday-refresh-2026-12-14-medium_20d"),
@@ -222,6 +226,11 @@ def test_timer_does_not_backfill_a_previous_execution_day(invoke_timer, caplog):
     client = invoke_timer("2026-12-10T07:00:00Z", "2026-12-11T07:01:05+00:00")
     assert client.started == []
     assert "previous New York date" in caplog.text
+
+
+def test_timer_rejects_a_future_schedule(invoke_timer):
+    with pytest.raises(ValueError, match="future"):
+        invoke_timer("2026-12-10T07:00:00Z", "2026-12-10T06:30:00+00:00")
 
 
 @pytest.mark.parametrize("status", [
