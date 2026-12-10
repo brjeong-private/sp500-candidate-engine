@@ -247,7 +247,7 @@ async def _manual_orchestration_start(
 
 @app.function_name(name="hourly_timer")
 @app.timer_trigger(
-    schedule="0 30 * * * *",
+    schedule="0 0,30 * * * *",
     arg_name="timer",
     run_on_startup=False,
     use_monitor=True,

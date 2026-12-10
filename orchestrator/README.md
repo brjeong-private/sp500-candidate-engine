@@ -47,10 +47,12 @@ W43은 `weekly-v3-20d-ridge`로 학습 Job 성공·Ridge 활성화·activation s
 
 ## Azure 구성
 
+2026-12-10만 사용자 승인으로08:00Z(KST17:00)에 일 분석을 시작하며 새 정보 cutoff도 같은 시각이다. 타이머는 UTC 매시00·30분에 확인하되 당일09:30Z 중복 실행은 하지 않는다. 12월11일부터 기존04:30 ET gate로 복귀하고 주간 일정·기존 context·history는 유지한다.
+
 **2026-10-28 시행:** NY 실행일이 이날 이상이면 일일 gate와 새 정보 cutoff는
 04:30 ET다(EDT08:30Z·KST17:30 / EST09:30Z·KST18:30).
 그 이전 실행은05:30이며 원래 context/cutoff·재시도·Durable history를 보존한다.
-UTC 매시30분 timer·멱등성 ID는 유지하고 전환 후05:30 중복 실행은 하지 않는다.
+멱등성 ID는 유지하고 전환 후05:30 중복 실행은 하지 않는다.
 월요일도 동일 규칙을 사용해 11월2일04:30에 10월30일 가격·11월1일 표시일을 적용한다.
 기존 10월26일 월요일05:30과10월25일 표시일·handoff/hash는 그대로다.
 주간 학습 gate·범위·정책은 변경하지 않는다. 아래 과거 운영 증적의05:30은 소급 변경하지 않는다.
@@ -88,7 +90,7 @@ event v2·Fusion·전량 handoff가 활성화됐고 단독 stage 제어는 Candi
 배포됐다. gate·고정 input·ACK·오류 재시도는 이 문서의 계약과
 [Telemetry·KQL 런북](../.github/modernize/assessment/engines/facts/orchestrator-telemetry-runbook.md)을 따른다.
 
-1. 타이머는 매시 30분(UTC)에 실행되고 `America/New_York` 현지 시각 04:30에만
+1. 타이머는 매시 00·30분(UTC)에 확인하고 당일 예외 이외에는 `America/New_York` 현지 시각 04:30에만
    직전 달력 날짜의 `MEDIUM_20D` 단일 `daily_orchestrator`를 시작한다.
    `MONDAY_REANALYSIS_ENABLED=true`이면 월요일은 별도 `monday_refresh=true` 입력과
    월요일 날짜의 Durable ID로 실행한다. `check_monday_session`이 Backend 거래소

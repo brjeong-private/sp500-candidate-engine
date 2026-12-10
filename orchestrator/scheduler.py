@@ -11,6 +11,8 @@ EARLY_DAILY_CUTOFF_FROM = date(2026, 10, 28)
 
 
 def scheduled_information_cutoff(execution_date: date) -> datetime:
+    if execution_date == date(2026, 12, 10):
+        return datetime(2026, 12, 10, 8, tzinfo=UTC)
     hour = 4 if execution_date >= EARLY_DAILY_CUTOFF_FROM else 5
     return datetime(
         execution_date.year, execution_date.month, execution_date.day, hour, 30,
